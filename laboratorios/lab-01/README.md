@@ -48,11 +48,7 @@ La configuración de Home se puede realizar desde el menú de administrador de r
 
 En esta se puede apreciar que para ubicar home se deben porner los pulsod de motor distintos al cero de maquina de cada articulación, según el manual de fabrica, el robot  tiene una resolución de base de 8192 pulsos por vuelta de motor, por lo que la formula para calcular cualquier grado de alguna articulación del robot seria 
 
-\text{Desplazamiento (mm)} = \frac{\text{Pulsos} \times 12}{8192}
-
-
-
-La posición home del T3-401S se define con el comando HomeSet, que guarda la posición de cada articulación en pulsos de encoder. El comando Home lleva el robot a esa posición, y Hordr define el orden en que se mueven las articulaciones. Normalmente la articulación 3 (eje Z) sube primero, para que la herramienta no choque mientras las demás articulaciones van a su posición. La función AtHome indica si el robot ya está en home.
+<img width="770" height="172" alt="image" src="https://github.com/user-attachments/assets/20952675-e9a5-4b8e-bcfd-9e6938c05ded" />
 
 Posición home configurada en el robot del laboratorio:
 
@@ -67,34 +63,27 @@ Para obtener los valores, conecte RC+ al robot y ejecute en la ventana de comand
 
 ## 3. Movimientos manuales (jog)
 
+<img width="801" height="543" alt="image" src="https://github.com/user-attachments/assets/be8e4ec2-986f-40fb-b6cb-bdad0b16630a" />
+
+
 El T3-401S que esta en el laboratorio carece de teach pendant, por lo que se mueve manualmente desde Epson RC+ 7.0, en Herramientas → Administrador de robot → Mover y enseñar (Jog & Teach).
 
-Se debe realizar los movimientos con todas las medidas de seguridad, por lo que se tiene un botón de parada de emergencia puenteado al robot, las paradas e inicios de los programas se realizan desde la opcion de Run-Ejecutar (atajo la tecla F5). Desde Jog an Teach se pueden realizar movimientos articulares asi como cartesianos  
-
-Conectar RC+ al controlador del robot y abrir el Administrador de robot.
-En Panel de control, encender los motores (Motor On) y verificar el nivel de potencia.
-Abrir la pestaña Mover y enseñar y elegir el modo de jog:
-Joint (articulaciones): cada botón mueve una sola articulación, J1 a J4.
-World (cartesiano): los botones mueven el TCP en X, Y, Z del sistema de coordenadas del robot y lo giran en U.
-Tool y Local: igual que World, pero referido al sistema de la herramienta o a un sistema local definido por el usuario.
-Elegir la distancia de jog: Continuo (se mueve mientras se mantiene el botón) o por pasos Largo, Medio o Corto.
-Traslaciones: en modo World, los botones +X / −X, +Y / −Y y +Z / −Z desplazan el TCP en línea recta sobre cada eje.
-Rotaciones: el T3-401S es un SCARA de 4 grados de libertad, así que solo puede rotar alrededor del eje Z, con los botones +U / −U. Las rotaciones alrededor de X y de Y no existen en este robot; sí existen en el MH6 y en el IRB 140, que tienen 6 ejes.
-Para guardar una posición, elegir el número de punto y pulsar Enseñar (Teach).
+Se debe realizar los movimientos con todas las medidas de seguridad, por lo que se tiene un botón de parada de emergencia puenteado al robot, las paradas e inicios de los programas se realizan desde la opción de Run-Ejecutar (atajo la tecla F5). Desde Jog an Teach se pueden realizar movimientos articulares así como cartesianos . se puede cambiar la velocidad del movimiento, así como asignar si el robot va a realizar sus movimientos como diestro o zurdo, esto debido a que al ser un robot SCARA su plano de movimiento respecto al eje z esta limitado solo a una única articulación mientras que el resto solo se pueden desplazar en un plano, por lo que los movimientos los puede tomar como diestro u horario o por el contrario tomarlo zurdo y antihorario.
 
 ## 4. Niveles de velocidad en movimientos manuales
 
+<img width="806" height="553" alt="image" src="https://github.com/user-attachments/assets/5cab17c1-f233-485a-809d-9c6cc3bccc51" />
+
+
 En la pestaña Mover y enseñar hay dos niveles de velocidad de jog: Baja (Low) y Alta (High). Se cambia de nivel con el selector de velocidad del panel. El nivel activo queda marcado en la misma pestaña.
 
-Por seguridad, el movimiento manual tiene una velocidad limitada. La velocidad de los programas se controla aparte con Power Low/High, Speed y Accel. El estado de potencia (Low/High) se ve en el Panel de control del Administrador de robot.
-
-La distancia de jog define cuánto avanza el robot con cada pulsación en modo por pasos. Los valores por defecto en X, Y, Z son: Largo 5 mm, Medio 1 mm y Corto 0,1 mm. Se pueden cambiar en la misma pestaña.
-
-TODO: agregar captura de la pestaña Mover y enseñar con el selector de velocidad.
+Para iniciar el movimiento, después de parada de emergencia se debe pulsar el botón reset, o restablecimiento como se muestra en la imagen,  de el panel de control y para iniciar el movimiento desde parada se debe seleccionar el botón de encendido de motores, con esto la aplicación nos permite seleccionar la potencia el motor, si es baja o alta.
 
 ## 5. Funcionalidades de Epson RC+ 7.0 y comunicación con el manipulador
 
 Epson RC+ 7.0 es el entorno de desarrollo de los robots Epson. Sus funciones principales son:
+
+Ademas de las funcionalidades de seteo de home, movimiento articular  se tienen las siguentes funcionalidades en la herramienta;
 
 Proyectos y editor: se escriben los programas en SPEL+, con resaltado de sintaxis y ayuda (F1).
 Compilación: revisa errores y genera el programa que se carga en el controlador.
@@ -103,43 +92,47 @@ Monitor de E/S y etiquetas: permite ver y forzar entradas y salidas digitales y 
 Simulador 3D: con un controlador virtual se prueba el programa sobre modelos CAD de la celda (cubeta, herramienta, huevos) antes de usar el robot real.
 Ventanas de ejecución y de comandos: para correr tareas, ver mensajes Print y ejecutar instrucciones sueltas.
 
-Comunicación: el PC se conecta al controlador por USB o Ethernet. En el T3 el controlador está integrado en la base del robot. RC+ compila el programa y lo transfiere al controlador. El controlador ejecuta las tareas de SPEL+: calcula la cinemática inversa, planifica la trayectoria (Jump, Go, Move) y controla los 4 servomotores con la retroalimentación de sus encoders. Mientras tanto, RC+ monitorea el estado del robot, las E/S y los errores.
+<img width="507" height="127" alt="image" src="https://github.com/user-attachments/assets/e9ca34b9-e9de-4c9f-b2ae-397eb79c33fc" />
+
+
+Ya en la practica, se utiliza la herramienta run, de la imagen para comenzar una simulación o una ejecución en el robot, es muy importante por motivos de seguridad ejecutar las rutinas con el boton de baja potencia encendido, pues pueden haber dimensionamientos del espacio de trabajo que no son los correctos u por lo tanto dañar o el flanche o los motores.
+
+<img width="1112" height="723" alt="image" src="https://github.com/user-attachments/assets/505c865c-420d-4270-a900-9ae6b611d55c" />
+
+### Funciones del Simulador 3D de Epson RC+ 7.0
+
+El simulador permite validar la celda virtualmente antes de operar el robot real. Sus herramientas principales son:
+
+* **Barra superior (Control y diagnóstico):**
+  * **Modo (`Simulación`):** Alterna entre el entorno virtual y el robot físico conectado.
+  * **Objetos y CAD:** Permite insertar figuras básicas y modelos externos (como la cubeta `CAD_1`).
+  * **Temporizador (`00:00:57:908`):** Mide el tiempo exacto de ejecución del ciclo.
+  * **Trazado de trayectoria:** Dibuja en líneas amarillas el recorrido del TCP para verificar los saltos en L.
+  * **Detección de colisiones:** Alerta o detiene la simulación si el brazo choca con algún objeto.
+  * **Ejes de coordenadas:** Muestra los ejes cartesianos ($X$ verde, $Y$ azul, $Z$ rojo) del robot y las piezas.
+* **Panel izquierdo superior (`Objetos de diseño`):** Lista jerárquica de los elementos de la celda (el robot `Junior`, planos `SPlane_1` y piezas `CAD_1`) para configurar su interacción con entradas/salidas digitales (`I/O`).
+* **Panel izquierdo inferior (`Propiedades`):** Permite ajustar con exactitud la **posición** ($X, Y, Z$ en mm), la **rotación** ($X, Y, Z$ en grados), la transparencia y las colisiones del objeto seleccionado.
+* **Vistas (`3D View` y `2D Layout`):** Permiten inspeccionar la rutina tanto en perspectiva espacial 3D como en vista ortogonal en planta (2D) para comprobar alcances y distancias.
+
 
 ## 6. Análisis comparativo: Epson RC+ 7.0, RoboDK y RobotStudio
 
-Aspecto	Epson RC+ 7.0	RoboDK	RobotStudio
-Fabricante	Epson	RoboDK (independiente)	ABB
-Robots soportados	Solo Epson	Más de 50 marcas	Solo ABB
-Lenguaje	SPEL+	Python / API + postprocesadores a cada marca	RAPID
-Simulación	Simulador 3D con controlador virtual	Simulación 3D genérica	Controlador virtual idéntico al IRC5 real
-Conexión al robot real	Directa (programa, jog, E/S, monitoreo)	Envío de programas por postprocesador; control en línea limitado	Directa con IRC5 / OmniCore
-Ventajas	Entorno completo y oficial; programación, simulación y operación en una sola herramienta	Multimarca, fácil de aprender, librería grande de robots y herramientas	Simulación muy fiel al robot real; herramientas avanzadas para celdas ABB
-Limitaciones	Solo para robots Epson; simulación más básica	Licencia de pago; el código generado depende del postprocesador	Solo para robots ABB; requiere licencia para funciones avanzadas
-Aplicaciones	Programación y puesta en marcha de celdas Epson	Programación fuera de línea, mecanizado, celdas con varias marcas, docencia	Programación fuera de línea y puesta en marcha virtual de celdas ABB
+| Componente / Herramienta | Ubicación en la interfaz | Función principal | Uso en la práctica |
+| :--- | :--- | :--- | :--- |
+| **Selector de Modo (`Simulación`)** | Barra superior izquierda | Alterna entre el controlador virtual y el manipulador real. | Permite probar el recorrido completo sin riesgo antes de pasarlo al T3-401S físico. |
+| **Objetos y modelos CAD** | Barra superior | Inserta primitivas geométricas y modelos externos en 3D. | Importar la geometría de la cubeta de $5 \times 6$ huecos (`CAD_1`) a escala real. |
+| **Temporizador de ciclo** | Barra superior central | Mide el tiempo exacto de ejecución de la rutina (`00:00:57:908`). | Evaluar el rendimiento y duración total de los 29 pasos alternados. |
+| **Trazado de trayectoria** | Barra superior | Dibuja líneas amarillas siguiendo el recorrido del TCP. | Verificar visualmente los saltos en L y la altura de seguridad sobre los huevos. |
+| **Detección de colisiones** | Barra superior | Supervisa contactos físicos entre el brazo, la herramienta y el entorno. | Comprobar que la ventosa y los huevos no choquen contra las paredes de la cubeta. |
+| **Ejes de coordenadas** | Barra superior | Muestra los sistemas cartesianos ($X$ verde, $Y$ azul, $Z$ rojo). | Validar la orientación de la cubeta y el sistema local respecto a la base del robot. |
+| **Objetos de diseño** | Panel izquierdo superior | Árbol jerárquico de los elementos de la estación (`Junior`, `SPlane_1`, `CAD_1`). | Organizar las piezas de la celda y asociarlas a señales digitales (`I/O`). |
+| **Propiedades** | Panel izquierdo inferior | Configura coordenadas $X, Y, Z$ (mm), rotación (°), transparencia y colisión. | Ubicar la cubeta exactamente en $(125, 165, 0)$ mm con rotación de $90°$ en $X$ y $Z$. |
+| **Vistas (`3D View` / `2D Layout`)** | Área central | Alterna entre perspectiva espacial 3D y vista ortogonal en planta 2D. | Revisar alcances máximos/mínimos del SCARA y confirmar que todas las casillas sean alcanzables. |
 
 ## 7. Diagrama de flujo de la rutina
 
-No
-Sí
-No
-Sí
-Inicio
-Motor On, Power, Speed,AccelApagar vacío: Off 9
-Definir TCP de la ventosaTLSet 1 y Tool 1
-Definir la cubeta 5 x 6Pallet con esquina y paso de50 mm
-Calcular el giro U de laherramientapara cada una de las 30casillas
-¿Las 30 casillasson alcanzables?
-Mostrar casillas fuera dealcancey detener
-Home
-Paso k = 1
-Huevo A: Jump a la casillaactualOn 9, esperar
-Jump a la siguiente casilladel recorrido AOff 9, esperar
-Huevo B: Jump a la casillaactualOn 9, esperar
-Jump a la siguiente casilladel recorrido BOff 9, esperar
-¿k = 29?
-k = k + 1
-Home
-Fin
+<img width="864" height="1152" alt="image" src="https://github.com/user-attachments/assets/74ded04e-ae34-4f3b-a52c-ab45d70a226b" />
+
 
 Los dos recorridos se calcularon antes y quedaron escritos en el programa. Se verificó que todos los saltos son en L, que cada huevo pasa por las 30 casillas una sola vez y que, al moverse alternados, los huevos nunca coinciden en el mismo hueco.
 
