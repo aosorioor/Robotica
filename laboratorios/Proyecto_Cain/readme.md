@@ -46,6 +46,20 @@ Pulsa **Abrir imagen**, elige una foto de [originales](Codigo/ejemplos_vision/or
 4. **Clasificar.** El controlador virtual recibe X, Y y el tipo de pieza. RAPID define la altura y conserva la orientación programada. La estimación del ángulo todavía no gira la pinza.
 5. **Continuar.** Con **Recoger todas**, la interfaz espera que termine cada orden y vuelve a medir la pieza siguiente. Al terminar el lote la banda sigue deshabilitada.
 
-La escritura de la interfaz está limitada al controlador virtual. El perfil físico es de solo lectura. El plano de ejemplo corresponde a una captura previa y debe sustituirse por la calibración del montaje que se esté usando.
+## Perfiles de la interfaz
+
+| Perfil | Funciones |
+|---|---|
+| Virtual · CAIN | Banda manual, preparación de la entrada simulada y recogida individual o por lote |
+| Físico · solo lectura | Consulta de variables RAPID y señales sin mandar movimientos |
+| Físico · operación | Solicitud de banda manual y recogida individual con autorización por sesión. La entrada DI_01 proviene del sensor |
+
+La lectura del controlador físico se comprobó en el laboratorio. El servidor rechazó la escritura de ENA_Conveyor. La operación física queda pendiente de validación. El repositorio usa un alias de ejemplo y excluye credenciales y certificados.
+
+## Planos de calibración
+
+[Plano de prueba](Codigo/config/plano_test1.json) usa una referencia de 200 × 500 mm. [Plano final de la toma](Codigo/config/Plano_Final_1.json) usa las coordenadas medidas para el encuadre de 1920 × 1080. No son intercambiables. Comprueba las referencias de la cámara y del robot para cada montaje.
+
+Los dos módulos Module1 llevan el origen Z de Workobject_5 en −50 mm como ajuste temporal de prueba. Este valor requiere validación antes de cualquier uso físico.
 
 [Guía de instalación y uso](Codigo/README.md) · [Configuración de RobotStudio](RobotStudio/README.md)

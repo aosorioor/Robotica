@@ -52,7 +52,9 @@ async def intercambiar(client, campos):
 
 
 async def cliente_seguro(url, usuario, clave):
-    client = Client(url)
+    # En asyncua el intervalo limita también la espera de la sonda de salud.
+    # No cambia el límite de frescura exigido por la HMI para autorizar mandos.
+    client = Client(url, watchdog_intervall=4.0)
     import socket
     client.application_uri = f"urn:{socket.gethostname()}:robotica:client"
     await client.set_security(SecurityPolicyBasic256Sha256,

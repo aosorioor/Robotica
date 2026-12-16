@@ -1,6 +1,6 @@
 MODULE Module1
     TASK PERS wobjdata Workobject_2:=[FALSE,TRUE,"",[[-400,0,0],[1,0,0,0]],[[1180,-280,181.578],[0,0,1,0.00000091]]];
-    TASK PERS wobjdata Workobject_5:=[FALSE,TRUE,"",[[0,0,0],[1,0,0,0]],[[-106.74,-622.16,-99.15],[0,0.707106781,0.707106781,0]]];
+    TASK PERS wobjdata Workobject_5:=[FALSE,TRUE,"",[[0,0,0],[1,0,0,0]],[[-106.74,-622.16,-50],[0,0.707106781,0.707106781,0]]];
     CONST robtarget Target_int:=[[115.698402813,-487.519080069,395.445079274],[0.099500673,0.593472154,0.790311617,-0.115316808],[-1,-1,0,0],[9E+09,9E+09,9E+09,9E+09,9E+09,9E+09]];
     CONST robtarget Target_Acople:=[[48.62,65,0],[1,0,0,0],[-2,-1,0,1],[9E+09,9E+09,9E+09,9E+09,9E+09,9E+09]];
     CONST robtarget Target_Codo:=[[46.52,210.078,0],[1,0,0,0],[-1,0,-1,1],[9E+09,9E+09,9E+09,9E+09,9E+09,9E+09]];
@@ -29,7 +29,7 @@ MODULE Module1
     PROC main()
         WHILE TRUE DO
             IF DI_01 = 1 THEN
-                RESET DO_01;
+                RESET DO_05;
                 WaitTime 1;
                 Path_Home;
                 Path_Move_T;
@@ -42,13 +42,13 @@ MODULE Module1
 
     PROC Path_Move_T()
         
-        RESET DO_01;
+        RESET DO_05;
         Path_Int;
         
         Path_int_T;
         Path_T;
 
-        SET DO_01;
+        SET DO_05;
         WaitTime 3;
         
         Path_int_T;
@@ -56,20 +56,20 @@ MODULE Module1
         Path_Int_b;
         Path_T_b;
         
-        RESET DO_01;
+        RESET DO_05;
         WaitTime 3;
         
         Path_Int_b;
     ENDPROC   
 
     PROC Path_Move_Codo()
-        RESET DO_01;
+        RESET DO_05;
         Path_Int;
         
         Path_int_Codo;
         Path_Codo;
 
-        SET DO_01;
+        SET DO_05;
         WaitTime 3;
         
         Path_int_Codo;
@@ -77,20 +77,20 @@ MODULE Module1
         Path_Int_b;
         Path_Codo_b;
         
-        RESET DO_01;
+        RESET DO_05;
         WaitTime 3;
         
         Path_Int_b;
     ENDPROC  
     
     PROC Path_Move_Acople()
-        RESET DO_01;
+        RESET DO_05;
         Path_Int;
         
         Path_int_Acople;
         Path_Acople;
 
-        SET DO_01;
+        SET DO_05;
         WaitTime 3;
         
         Path_int_Acople;
@@ -98,7 +98,7 @@ MODULE Module1
         Path_Int_b;
         Path_Acople_b;
         
-        RESET DO_01;
+        RESET DO_05;
         WaitTime 3;
         
         Path_Int_b;

@@ -5,8 +5,9 @@
     "modulo": "Module1"
   },
   "fisico": {
-    "url": "",
-    "controlador": "",
+    "controlador": "IRC5_CAIN_EJEMPLO",
+    "ip_controlador": "",
+    "system_name": "IRC5_CAIN",
     "namespace": 3,
     "modulo": "Module1"
   },

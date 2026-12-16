@@ -24,7 +24,20 @@ La interfaz escribe `Pos_X` y `Pos_Y` en milímetros respecto a `Workobject_5`. 
 
 Si los identificadores son distintos, revisa la orden anterior y el registro del controlador antes de solicitar otra. El fin de la trayectoria no confirma que una pieza física se haya recogido.
 
+## Señales de cada controlador
+
+| Función | CAIN virtual | CAIN físico |
+|---|---|---|
+| Dirección de la banda | FWD_Conveyor | DIR_Conveyor |
+| Habilitación de la banda | BWD_Conveyor | ENA_Conveyor |
+| Pinza | DO_01 | DO_05 |
+| Entrada | DI_01 simulada | DI_01 del sensor |
+
+El perfil físico de operación requiere el módulo compatible con el protocolo HMI y el mapeo físico de señales. Ninguno de los dos Module1 publicados está validado para ejecutar la estación física. El módulo virtual usa DO_01 y el original no implementa el intercambio de órdenes HMI.
+
 ## Conexión local
+
+El alias físico publicado es IRC5_CAIN_EJEMPLO. La lista de controladores autorizados en scripts/communication/abb.py, el perfil en config/hmi.json y la identificación de pantalla en scripts/hmi/ventana.py deben coincidir con la instalación local. El cliente comprueba los permisos anunciados por OPC UA. Si el servidor deniega un mando de banda, la interfaz conserva la lectura y muestra la señal rechazada.
 
 La copia publicada usa `localhost` para el gateway. Revisa la URL de [comunicación](../Codigo/scripts/lib/comunicacion_opcua.py) y el [perfil virtual](../Codigo/config/hmi.json) de tu equipo. En la carpeta Codigo, ejecuta `python scripts/robot/generar_certificado.py` con el entorno activo para generar la identidad local. Configura la confianza del cliente en el gateway y guarda el certificado verificado del servidor como `certs/server_cert.der`. Cada equipo conserva sus propias claves.
 

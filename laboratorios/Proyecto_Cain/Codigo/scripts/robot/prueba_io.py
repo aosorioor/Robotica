@@ -1,24 +1,14 @@
+"""Diagnóstico de señales por lectura. La HMI y RAPID gestionan los mandos."""
 from pathlib import Path
 import asyncio
 from getpass import getpass
-from http import client
-from asyncua import Client, ua
+from asyncua import Client
 from asyncua.crypto.security_policies import SecurityPolicyBasic256Sha256
 
 URL = "opc.tcp://localhost:61510/ABB.IoTGateway"
 
 
 CERTS = Path(__file__).resolve().parents[2] / "certs"
-
-
-async def explorar(node, nivel=0, max_nivel=4):
-    nombre = await node.read_browse_name()
-
-    print(f"{'    ' * nivel}{nombre.Name} | {node.nodeid.to_string()}")
-
-    if nivel < max_nivel:
-        for hijo in await node.get_children():
-            await explorar(hijo, nivel + 1, max_nivel)
 
 
 async def main():
@@ -45,60 +35,18 @@ async def main():
         # Detectar las señales disponibles
         contenedor = client.get_node(base)
 
+        nombres = ("DIR_Conveyor", "ENA_Conveyor", "DO_05", "DI_01")
         senales = {}
-
         for nodo in await contenedor.get_children():
             nombre = (await nodo.read_browse_name()).Name
-            senales[nombre] = nodo
+            if nombre in nombres:
+                if nombre in senales:
+                    raise RuntimeError(f"Señal duplicada: {nombre}")
+                senales[nombre] = nodo
+        for nombre in nombres:
+            if nombre not in senales:
+                raise RuntimeError(f"Falta {nombre}")
+            print(nombre, senales[nombre].nodeid.to_string(), await senales[nombre].read_value())
 
-        # Seleccionar nuestras señales
-        banda = senales["DO_01"]
-        gripper = senales["DO_02"]
-        pieza = senales["DI_01"]    
-
-        async def escribir(nodo, valor):
-            actual = (await nodo.read_data_value()).Value
-
-            tipo = actual.VariantType
-            valor = type(actual.Value)(valor)
-
-            await nodo.write_value(
-                ua.Variant(valor, tipo)
-            )
-
-        async def leer_estados():
-            print("Banda:  ", await banda.read_value())
-            print("Gripper:", await gripper.read_value())
-            print("Pieza:  ", await pieza.read_value())
-
-        print("\nEstados iniciales:")
-        await leer_estados()
-
-        try:
-            print("\nActivando banda...")
-            await escribir(banda, 1)
-            await asyncio.sleep(2)
-            await leer_estados()
-
-            print("\nDesactivando banda...")
-            await escribir(banda, 0)
-
-            print("\nActivando gripper...")
-            await escribir(gripper, 1)
-            await asyncio.sleep(2)
-            await leer_estados()
-
-            print("\nDesactivando gripper...")
-            await escribir(gripper, 0)
-
-            print("\nEsperando cambios del sensor diPieza")
-            print("Presiona Ctrl+C para finalizar")
-
-            while True:
-                print("Sensor:", await pieza.read_value())
-                await asyncio.sleep(0.5)
-
-        finally:
-            await escribir(banda, 0)
-            await escribir(gripper, 0)
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

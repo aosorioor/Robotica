@@ -28,6 +28,7 @@ class Ventana(QMainWindow):
         self.actual=None
         self.estado={}
         self.t_opc=self.t_frame=self.t_resultado=0
+        self.opc_demora=False
         self.version=0
         self.corte_video=False
         self.sin_video=False
@@ -200,7 +201,12 @@ class Ventana(QMainWindow):
             self.estado={}
             self.log("Desconectando")
             return
-        abb=ABB(self.cfg,self.op.perfil.currentIndex()==0)
+        perfil=self.op.perfil.currentIndex()
+        if perfil==2 and QMessageBox.question(self,"CAIN FÍSICO · IRC5_CAIN_EJEMPLO",
+                "¿Habilitar mandos reales para esta sesión? Verifica el módulo, TCP, plano y zona de trabajo. "
+                "La conexión por sí sola no mueve el equipo.",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+            return
+        abb=ABB(self.cfg,perfil==0,operar_fisico=perfil==2)
         if not abb.cfg["controlador"] or not abb.url:
             return self.log("Completa el perfil físico en config/hmi.json")
         user,ok=QInputDialog.getText(self,"Acceso OPC UA","Usuario",text="Default User")
@@ -216,13 +222,14 @@ class Ventana(QMainWindow):
         self.log("Conectando al gateway")
 
     def error_opc(self,texto):
+        self.opc_demora=False
         self.estado={}
         self.ciclo.fallo()
         self.log("OPC UA · "+texto)
 
     def permite_preparar(self):
         return bool(self.permite_marcha() and self.estado.get("escritura")
-                    and self.op.perfil.currentIndex()==0 and self.estado.get("BWD_Conveyor") is False
+                    and self.op.perfil.currentIndex()==0 and self.estado.get("ENA_Conveyor") is False
                     and self.estado.get("HMI_Listo") is False)
 
     def preparar_pieza(self):
@@ -231,8 +238,9 @@ class Ventana(QMainWindow):
 
     def listo(self,lote=False):
         return (self.permite_marcha() and (disponible(self.estado) or (lote and self.permite_preparar()))
-                and self.estado.get("BWD_Conveyor") is False
-                and not self.sin_video and self.estado.get("escritura") and self.op.perfil.currentIndex()==0
+                and self.estado.get("ENA_Conveyor") is False
+                and not self.sin_video and self.estado.get("escritura")
+                and (self.op.perfil.currentIndex()==0 or (self.op.perfil.currentIndex()==2 and not lote))
                 and not self.estado.get("Ocupado") and self.estado.get("HMI_Id")==self.estado.get("HMI_Fin")
                 and self.camara and not self.fija and self.actual is not None and self.cal.plano
                 and self.yolo.isChecked()
@@ -240,9 +248,10 @@ class Ventana(QMainWindow):
 
     def iniciar(self,lote=False):
         if not self.listo(lote):
-            return self.log("Requiere cámara, YOLO, plano calibrado y variante virtual HMI disponible")
+            return self.log("Requiere cámara, YOLO, plano calibrado y controlador disponible")
         accion="¿Recoger todas las piezas válidas en secuencia y preparar DI_01 automáticamente?" if lote else "¿Recoger una pieza?"
-        if QMessageBox.question(self,"CAIN Virtual",accion+" Confirma que la banda está inmóvil y la zona está libre.")==QMessageBox.Yes and self.listo(lote):
+        titulo="CAIN FÍSICO · movimiento real" if self.op.perfil.currentIndex()==2 else "CAIN Virtual"
+        if QMessageBox.question(self,titulo,accion+" Confirma que la banda está inmóvil y la zona está libre.",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes and self.listo(lote):
             self.corte_video=False
             self.ciclo.iniciar(monotonic(),individual=True,lote=lote)
 
@@ -256,6 +265,11 @@ class Ventana(QMainWindow):
             return self.log("Marcha no disponible. Revisa las señales y la orden RAPID.")
         sentido=self.op.sentido.currentData()
         segundos=self.op.duracion.value()
+        if self.op.perfil.currentIndex()==2:
+            if QMessageBox.question(self,"CAIN FÍSICO · banda real",
+                    f"¿Solicitar {sentido} por {segundos:.2f} s? Si se pierde la conexión, el paro remoto puede fallar.",
+                    QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes or not self.permite_marcha():
+                return
         self.preferencias.setValue("banda/segundos",segundos)
         self.opc.entrada.append(Deslizamiento(sentido,segundos))
         self.log(f"Banda manual · {sentido} durante {segundos:.2f} s")
@@ -273,6 +287,30 @@ class Ventana(QMainWindow):
     def parar(self):
         self.ciclo.detener()
         self.log("Envíos detenidos · verifica cualquier orden en curso en RAPID")
+
+    def revisar_telemetria(self,ahora):
+        if not self.opc or self.opc.fin.is_set():
+            self.opc_demora=False
+            return
+        if self.estado and ahora-self.t_opc<=1.5:
+            if self.opc_demora:
+                self.log("OPC UA · lectura recuperada")
+            self.opc_demora=False
+            return
+        if not self.estado and not self.opc_demora:
+            return
+        edad=ahora-self.t_opc
+        maniobra=(self.ciclo.activo or self.ciclo.pendiente or self.opc.ocupado()
+                  or self.estado.get("ENA_Conveyor") is True or self.estado.get("Ocupado")
+                  or self.estado.get("HMI_Id")!=self.estado.get("HMI_Fin"))
+        if maniobra or edad>4.5:
+            self.error_opc(f"Telemetría vencida · {edad:.2f} s sin lectura")
+            self.opc.cerrar()
+        else:
+            if not self.opc_demora:
+                self.log("OPC UA · lectura demorada, mandos bloqueados")
+            self.opc_demora=True
+            self.estado={}
 
     def tick(self):
         ahora=monotonic()
@@ -305,6 +343,7 @@ class Ventana(QMainWindow):
                     self.retener_frame()
         if self.opc:
             if self.opc.isFinished():
+                self.opc_demora=False
                 self.estado={}
                 self.opc=None
                 if self.ciclo.pendiente or self.ciclo.activo:
@@ -312,9 +351,7 @@ class Ventana(QMainWindow):
                     self.log("Desconexión · comprobar orden pendiente")
             elif self.opc.salida and not self.opc.fin.is_set():
                 self.t_opc,self.estado=self.opc.salida.pop()
-            if self.estado and ahora-self.t_opc>1.5:
-                self.error_opc("Telemetría vencida")
-                self.opc.cerrar()
+            self.revisar_telemetria(monotonic())
         try:
             self.ciclo.actualizar(self.estado,ahora)
             if self.vision.salida:
@@ -346,7 +383,7 @@ class Ventana(QMainWindow):
                 self.op.metricas.setText("Esperando YOLO…")
                 self.op.visor.mostrar(self.actual,self.cal.plano)
         except (TimeoutError,RuntimeError) as e:
-            if self.estado.get("BWD_Conveyor") is True:
+            if self.estado.get("ENA_Conveyor") is True:
                 self.parar_banda()
             self.log(str(e))
         self.refrescar()
@@ -373,7 +410,7 @@ class Ventana(QMainWindow):
             return ""
         if self.corte_video and not self.t_resultado:
             return "Video recuperado. Comprueba el encuadre. Esperando una detección nueva."
-        if s.get("BWD_Conveyor") is True:
+        if s.get("ENA_Conveyor") is True:
             return "Espera a que termine el desplazamiento o pulsa Parar banda."
         if not self.cal.plano:
             return "Calcula o carga la calibración de Workobject_5."
@@ -403,7 +440,9 @@ class Ventana(QMainWindow):
         o.guia.setText(self.guia_ciclo())
         o.inicio.setEnabled(not bloqueado and bool(self.listo()))
         o.todas.setEnabled(not bloqueado and bool(self.listo(lote=True)))
-        o.inicio.setToolTip("Requiere CAIN virtual, banda deshabilitada, cámara, YOLO y plano calibrado")
+        o.preparar.setVisible(o.perfil.currentIndex()==0)
+        o.todas.setVisible(o.perfil.currentIndex()==0)
+        o.inicio.setToolTip("Requiere permiso de operación, banda deshabilitada, cámara, YOLO y plano calibrado")
         o.pausa.setEnabled(c.activo)
         o.pausa.setText("Reanudar" if c.pausa else "Pausa")
         libre_mando=not bloqueado and not (self.opc and self.opc.ocupado())
@@ -413,9 +452,11 @@ class Ventana(QMainWindow):
         o.deslizar.setEnabled(self.permite_marcha())
         hasta=self.opc.hasta if self.opc else 0
         o.deslizar.setText(f"Tiempo restante · {max(0,hasta-monotonic()):.2f} s" if hasta else "Deslizar banda")
-        o.paro_banda.setEnabled(bool(s.get("banda_auto") and (not bloqueado or s.get("BWD_Conveyor") is True)))
-        o.estado("OPC UA",("Virtual HMI" if s.get("escritura") else "Solo lectura") if s else
-                 ("En conexión" if self.opc else "Desconectado"),bool(s))
+        o.paro_banda.setEnabled(bool(s.get("banda_auto") and (not bloqueado or s.get("ENA_Conveyor") is True)))
+        modo="Virtual HMI" if o.perfil.currentIndex()==0 else "FÍSICO · operación"
+        o.estado("OPC UA",(modo if s.get("escritura") else "Solo lectura") if s else
+                 ("Lectura demorada · mandos bloqueados" if self.opc_demora else
+                  "En conexión" if self.opc else "Desconectado"),bool(s))
         aviso=s.get("diagnostico","")
         o.estados["Diagnóstico"].setVisible(bool(aviso))
         if aviso:
@@ -434,11 +475,12 @@ class Ventana(QMainWindow):
             o.estado("Cámara","Imagen congelada",False)
             o.metricas.setText("0 FPS   ·   Sin video")
             o.referencia.setText("Última imagen disponible · detecciones históricas")
-        if "BWD_Conveyor" in s and "FWD_Conveyor" in s:
-            fwd,bwd=s["FWD_Conveyor"],s["BWD_Conveyor"]
-            texto=("Avance solicitado" if fwd else "Retroceso solicitado") if bwd else "Salida deshabilitada"
-            o.estado("Banda",texto, True if bwd else None)
-            o.info_banda.setText(f"FWD = {fwd}   ·   BWD = {bwd}\nMotor físico sin realimentación"
+        if "ENA_Conveyor" in s and "DIR_Conveyor" in s:
+            direccion,habilitada=s["DIR_Conveyor"],s["ENA_Conveyor"]
+            texto=("Avance solicitado" if direccion else "Retroceso solicitado") if habilitada else "Salida deshabilitada"
+            o.estado("Banda",texto, True if habilitada else None)
+            etiquetas=("FWD","BWD") if o.perfil.currentIndex()==0 else ("DIR","ENA")
+            o.info_banda.setText(f"{etiquetas[0]} = {direccion}   ·   {etiquetas[1]} = {habilitada}\nMotor físico sin realimentación"
                                  + ("\n"+s["problema_banda"] if s.get("problema_banda") else ""))
             o.info_banda.setToolTip("\n".join(s["banda_ids"].values()))
         else:
@@ -446,7 +488,8 @@ class Ventana(QMainWindow):
             o.info_banda.setText(s.get("problema_banda") or "Sin lectura de salidas")
             o.info_banda.setToolTip("")
         o.estado("Gripper","Sin retorno de posición")
-        o.estado("Señales",f"DI_01 = {s.get('DI_01','—')}   DO_01 = {s.get('DO_01','—')}")
+        pinza=s.get("pinza","DO_01" if o.perfil.currentIndex()==0 else "DO_05")
+        o.estado("Señales",f"DI_01 = {s.get('DI_01','—')}   {pinza} = {s.get(pinza,'—')}")
         o.estado("Ciclo",c.estado,c.activo and not c.pausa)
         o.total.setText("Fin RAPID   ·   "+"     ".join(f"{n}  {c.contadores[i]}" for i,n in enumerate(NOMBRES)))
         if c.estado!=self.ultimo_estado:

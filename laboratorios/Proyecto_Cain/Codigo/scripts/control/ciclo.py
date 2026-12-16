@@ -91,7 +91,7 @@ class Ciclo:
             if not s.get("banda_auto"):
                 self.fallo()
                 raise RuntimeError("Banda sin telemetría")
-            if s.get("BWD_Conveyor") is not False:
+            if s.get("ENA_Conveyor") is not False:
                 self.fallo()
                 raise RuntimeError("Habilitación de banda durante la recogida")
         if o:
@@ -167,7 +167,7 @@ class Ciclo:
         if (not self.activo or self.pausa or self.pendiente or instante<self.desde
                 or ahora-instante>2):
             return
-        if (not self.lote and not disponible(s)) or (self.individual and s.get("BWD_Conveyor") is not False):
+        if (not self.lote and not disponible(s)) or (self.individual and s.get("ENA_Conveyor") is not False):
             return
         if self.estado=="Detección" and piezas:
             self.estado="Detener banda"

@@ -21,20 +21,22 @@ La HMI inicia desconectada. Para probar sin robot, abre una foto de `ejemplos_vi
 
 ### Pruebas con el controlador virtual
 
-- La HMI solo escribe en el perfil virtual del gateway existente. El perfil físico queda en lectura y requiere completar URL y nombre del controlador en `config/hmi.json`. Se solicitan credenciales al conectar y se reutilizan los certificados de `certs`. No hay envío automático al conectar o reconectar.
+- Ambos perfiles usan el mismo gateway OPC UA. El perfil físico usa el alias de `config/hmi.json`. **Físico · solo lectura** permite diagnóstico. **Físico · operación** requiere confirmación por sesión y permite banda manual y recogida individual. DI_01 se lee del controlador. La simulación de la entrada y la recogida por lote quedan en el perfil virtual. Los campos `ip_controlador` y `system_name` identifican el equipo. La conexión usa la URL del gateway definida en `scripts/lib/comunicacion_opcua.py`. Se solicitan credenciales al conectar y se reutilizan los certificados de `certs`. No hay envío automático al conectar o reconectar.
 - El Module1 original contiene un bucle activado por nivel de DI_01. Para el ciclo HMI usa exclusivamente una **copia de la estación virtual** y sustituye allí Module1 por `../RobotStudio/RAPID/virtual/Module1.mod`. Los dos módulos tienen el mismo nombre. Comprueba la compilación, límites, señales y trayectorias de la copia antes de iniciar. El original en disco se conserva.
 - La variante agrega HMI_Id y HMI_Fin (num) y HMI_Listo (bool). Espera DI_01 bajo y luego alto. Mantén la entrada alta durante la localización. La HMI exige cámara en vivo, calibración cargada, YOLO reciente, perfil compatible y robot libre. Inicia explícitamente el ciclo y espera una detección. Un solo cliente debe escribir en este módulo. Cada nueva pieza necesita otro flanco.
-- La banda se controla desde la HMI con FWD_Conveyor y BWD_Conveyor. DO_01 conserva su función en RAPID. La HMI muestra su valor sin atribuirle posición de la pinza.
+- CAIN_Virtual usa FWD_Conveyor, BWD_Conveyor y DO_01. El físico usa DIR_Conveyor, ENA_Conveyor y DO_05. En cada grupo el orden es dirección, habilitación y pinza. RAPID controla la pinza. La HMI muestra su valor sin atribuirle posición de la pinza.
 - Tras la estabilización se exige un fotograma posterior y se escoge el agarre válido de mayor confianza. Se escriben Pos_X y Pos_Y absolutos en mm y Tipo_Pieza (0 T, 1 Acople, 2 Codo). Se verifica la lectura y se escribe HMI_Id al final. Angulo queda intacto. HMI_Fin coincidente y Ocupado falso contabilizan una secuencia finalizada, sin certificar éxito físico de agarre o clasificación.
 - Pausa y Detener afectan a los siguientes envíos. No cancelan trayectorias aceptadas ni sustituyen las funciones de seguridad. Ante desconexión, error o falta de confirmación, revisa el estado del controlador y los identificadores antes de iniciar otra vez. No hay reintento automático de movimientos.
 
 Las pruebas locales se ejecutan con `.\.venv\Scripts\python.exe -m unittest discover`. Incluyen Qt fuera de pantalla, homografía y coordinación con dobles de prueba. La validación de RAPID en RobotStudio queda pendiente.
 
+**Prueba de altura.** El origen de Workobject_5 tiene Z = −50 mm en ambos Module1. Los desplazamientos locales de agarre son −12,88 mm para acople, −13,92 mm para codo y −14,50 mm para T, con 80 mm adicionales de aproximación.
+
 ### Banda de CAIN en simulación
 
-El cliente descubre los nodos bajo IO_System/IO_Signals por BrowseName en cada conexión. Comprueba que haya exactamente uno por señal, que sean distintos, booleanos y accesibles. Los identificadores leídos en CAIN_Virtual fueron `ns=3;s=CAIN_Virtual/IO_System/IO_Signals/FWD_Conveyor` y `ns=3;s=CAIN_Virtual/IO_System/IO_Signals/BWD_Conveyor`. La HMI registra los NodeId encontrados y los muestra al posar el cursor sobre las salidas.
+El cliente descubre los nodos bajo IO_System/IO_Signals por BrowseName en cada conexión. Comprueba que haya exactamente uno por señal, que sean distintos, booleanos y accesibles. La HMI registra los NodeId encontrados y los muestra al posar el cursor sobre las salidas.
 
-| Mando en Ejecución | Método asíncrono de ABB | FWD | BWD |
+| Mando en Ejecución | Método asíncrono de ABB | DIR | ENA |
 |---|---|---|---|
 | Avanzar | `conveyor_forward()` | 1 | 1 |
 | Retroceder | `conveyor_backward()` | 0 | 1 |
@@ -43,9 +45,9 @@ El cliente descubre los nodos bajo IO_System/IO_Signals por BrowseName en cada c
 
 En Ejecución, **Banda manual** y **Recogida virtual** son independientes. Elige dirección y duración (0,10 a 30 s). Pulsa **Deslizar banda** una vez por desplazamiento. **Parar banda** interrumpe la cuenta atrás. Se recuerda la duración.
 
-Antes de seleccionar dirección se deshabilita BWD y se comprueba su lectura. El tiempo se mide en el cliente a partir de la lectura de habilitación y puede variar con la latencia OPC UA. Una salida leída no confirma movimiento ni reposo mecánico. El perfil físico sigue en solo lectura. Si se pierde la comunicación, comprueba el estado en el controlador porque el paro remoto puede no llegar.
+Antes de seleccionar dirección se deshabilita ENA y se comprueba su lectura. El tiempo se mide en el cliente a partir de la lectura de habilitación y puede variar con la latencia OPC UA. Una salida leída no confirma movimiento ni reposo mecánico. Si se pierde la comunicación, comprueba el estado en el controlador porque el paro remoto puede no llegar.
 
-Con la banda inmóvil y main en espera, pulsa **Preparar pieza · DI_01** si HMI_Listo está en falso. El botón simula 0 y luego 1 solo en CAIN virtual. Si el gateway permite únicamente lectura, cambia la señal en RobotStudio. Cuando HMI_Listo esté activo, pulsa **Recoger una pieza**. La HMI requiere un plano calibrado sin solicitar una casilla adicional. Se requiere BWD deshabilitada, DI_01 y HMI_Listo activos y robot libre. Tras estabilizacion_s se busca durante dos segundos un agarre válido en imágenes nuevas. Se prioriza la mayor confianza. Al finalizar se espera otra solicitud manual sin reactivar la banda. Module1 virtual requiere un nuevo flanco bajo-alto de DI_01 por pieza.
+Con la banda inmóvil y main en espera, pulsa **Preparar pieza · DI_01** si HMI_Listo está en falso. El botón simula 0 y luego 1 solo en CAIN virtual. Si el gateway permite únicamente lectura, cambia la señal en RobotStudio. Cuando HMI_Listo esté activo, pulsa **Recoger una pieza**. La HMI requiere un plano calibrado sin solicitar una casilla adicional. Se requiere ENA deshabilitada, DI_01 y HMI_Listo activos y robot libre. Tras estabilizacion_s se busca durante dos segundos un agarre válido en imágenes nuevas. Se prioriza la mayor confianza. Al finalizar se espera otra solicitud manual sin reactivar la banda. Module1 virtual requiere un nuevo flanco bajo-alto de DI_01 por pieza.
 
 ### Recoger todas en CAIN Virtual
 

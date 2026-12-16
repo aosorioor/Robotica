@@ -8,6 +8,7 @@ from PySide6.QtCore import QThread, Signal
 from scripts.main.yolo_camara_en_vivo import read_camera
 from scripts.lib.deteccion import cargar_modelo
 from scripts.vision.proceso import analizar
+from scripts.communication.conveyor import AccesoBandaDenegado
 
 
 class Worker(QThread):
@@ -86,7 +87,7 @@ class Comunicacion(Worker):
                 break
             await asyncio.sleep(min(restante,.02))
         await asyncio.wait_for(self.abb.conveyor_stop(),4)
-        self.aviso.emit("Banda manual · BWD deshabilitada")
+        self.aviso.emit("Banda manual · salida deshabilitada")
 
     async def recoger_temporizador(self):
         tarea,self.temporizador=self.temporizador,None
@@ -94,6 +95,24 @@ class Comunicacion(Worker):
             await tarea
         finally:
             self.hasta=0.0
+
+    async def atender_mandos(self):
+        try:
+            if self.temporizador and self.temporizador.done():
+                await self.recoger_temporizador()
+            if self.entrada or self.parada.is_set():
+                self.procesando.set()
+                await asyncio.wait_for(self.procesar_solicitud(),5)
+        except AccesoBandaDenegado as exc:
+            # Rechazo de una operación, no necesariamente pérdida de la sesión.
+            self.entrada.clear()
+            self.parada.clear()
+            self.abb.banda_escritura=False
+            self.abb.escritura=False
+            mensaje=f"{exc} · solo lectura. Paro físico sin confirmar. Verifica la banda en el controlador."
+            self.abb.problema_banda=mensaje
+            self.abb.avisos.append(mensaje)
+            self.aviso.emit(mensaje)
 
     async def procesar_solicitud(self):
         if self.parada.is_set():
@@ -125,7 +144,12 @@ class Comunicacion(Worker):
                 await self.abb.enviar(orden)
 
     def procesar(self):
-        asyncio.run(self.sesion())
+        try:
+            asyncio.run(self.sesion())
+        except Exception as exc:
+            if self.abb.causa_desconexion:
+                raise ConnectionError(self.abb.causa_desconexion) from exc
+            raise
 
     async def sesion(self):
         try:
@@ -136,13 +160,12 @@ class Comunicacion(Worker):
             for nombre,nodeid in self.abb.banda_ids.items():
                 self.aviso.emit(f"{nombre} · {nodeid}")
             while not self.fin.is_set():
-                if self.temporizador and self.temporizador.done():
-                    await self.recoger_temporizador()
-                if self.entrada or self.parada.is_set():
-                    self.procesando.set()
-                    await asyncio.wait_for(self.procesar_solicitud(),5)
-                estado=await asyncio.wait_for(self.abb.leer(),4)
-                if self.abb.banda_escritura and estado.get("BWD_Conveyor") and (estado.get("Ocupado") is not False
+                await self.atender_mandos()
+                try:
+                    estado=await asyncio.wait_for(self.abb.leer(),4)
+                except TimeoutError as exc:
+                    raise TimeoutError("Lectura OPC UA sin respuesta en 4 s") from exc
+                if self.abb.banda_escritura and estado.get("ENA_Conveyor") and (estado.get("Ocupado") is not False
                         or estado.get("HMI_Id")!=estado.get("HMI_Fin")):
                     self.parada.set()
                     raise RuntimeError("Robot ocupado con banda habilitada")

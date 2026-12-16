@@ -3,8 +3,11 @@ import asyncio
 from asyncua import ua
 from scripts.control.ciclo import libre
 
-FWD = "FWD_Conveyor"
-BWD = "BWD_Conveyor"
+DIR = "DIR_Conveyor"
+ENA = "ENA_Conveyor"
+
+class AccesoBandaDenegado(PermissionError):
+    """El servidor rechazó un acceso durante un mando de banda."""
 
 
 class Conveyor:
@@ -21,10 +24,11 @@ class Conveyor:
         self.banda_ids.clear()
         self.banda_escritura = False
         self.problema_banda = ""
-        for nombre in (FWD, BWD):
+        for nombre in (DIR, ENA):
             self.nodos.pop(nombre, None)
-        for nombre in (FWD, BWD):
-            candidatos = hijos.get(nombre, [])
+        for rol in (DIR, ENA):
+            nombre = self.senales[rol]
+            candidatos = hijos.get(rol, [])
             if len(candidatos) != 1:
                 self.problema_banda = f"{nombre} · {len(candidatos)} coincidencias"
                 return
@@ -42,29 +46,36 @@ class Conveyor:
         if len(set(self.banda_ids.values())) != 2:
             self.problema_banda = "NodeId de banda duplicado"
             return
-        self.nodos.update({k: hijos[k][0] for k in (FWD, BWD)})
+        self.nodos.update({k: hijos[k][0] for k in (DIR, ENA)})
         await self.conveyor_get_status()
-        self.banda_escritura = self.escritura and self.virtual and not self.problema_banda
+        self.banda_escritura = self.escritura and (self.virtual or self.operar_fisico) and not self.problema_banda
 
     async def conveyor_get_status(self):
-        if not {FWD, BWD} <= self.nodos.keys():
+        if not {DIR, ENA} <= self.nodos.keys():
             raise RuntimeError("Banda sin verificar")
-        fwd, bwd = await self.client.read_values([self.nodos[FWD], self.nodos[BWD]])
-        if type(fwd) is not bool or type(bwd) is not bool:
+        direccion, habilitada = await self.client.read_values([self.nodos[DIR], self.nodos[ENA]])
+        if type(direccion) is not bool or type(habilitada) is not bool:
             raise RuntimeError("Lectura de banda no válida")
-        return {FWD: fwd, BWD: bwd, "motor_fisico": None}
+        return {DIR: direccion, ENA: habilitada, "motor_fisico": None}
 
     async def _salida(self, nombre, valor):
-        if not (self.virtual and self.escritura and self.banda_escritura):
+        if not ((self.virtual or self.operar_fisico) and self.escritura and self.banda_escritura):
             raise PermissionError("Banda de solo lectura")
         nodo = self.nodos[nombre]
-        await nodo.write_value(ua.Variant(valor, ua.VariantType.Boolean))
-        if await nodo.read_value() is not valor:
-            raise RuntimeError(f"{nombre} no confirmó el valor solicitado")
+        operacion="escribir"
+        try:
+            await nodo.write_value(ua.Variant(valor, ua.VariantType.Boolean))
+            operacion="leer retorno de"
+            retorno=await nodo.read_value()
+        except ua.uaerrors.BadUserAccessDenied as exc:
+            raise AccesoBandaDenegado(
+                f"BadUserAccessDenied al {operacion} {self.senales[nombre]} = {int(valor)}") from exc
+        if retorno is not valor:
+            raise RuntimeError(f"{self.senales[nombre]} no confirmó el valor solicitado")
 
     async def conveyor_stop(self):
         async with self._io_lock:
-            await self._salida(BWD, False)
+            await self._salida(ENA, False)
             self.banda_propia = False
 
     async def _marcha(self, avance):
@@ -73,18 +84,26 @@ class Conveyor:
                 raise PermissionError("Banda de solo lectura")
             if self._inhibir() or not libre(await self.leer()):
                 raise RuntimeError("Marcha bloqueada por parada u orden pendiente")
-            await self._salida(BWD, False)
-            await self._salida(FWD, avance)
+            await self._salida(ENA, False)
+            await self._salida(DIR, avance)
             s = await self.leer()
             if self._inhibir():
                 return
-            if not libre(s) or s[BWD] is not False or s[FWD] is not avance:
+            if not libre(s) or s[ENA] is not False or s[DIR] is not avance:
                 raise RuntimeError("Interbloqueo de banda antes de habilitar")
             self.banda_propia = True
             try:
-                await self._salida(BWD, True)
+                await self._salida(ENA, True)
+            except AccesoBandaDenegado as exc:
+                # Si no se pudo comprobar el retorno, la salida podría estar activa.
+                try:
+                    await self._salida(ENA, False)
+                    self.banda_propia=False
+                except AccesoBandaDenegado as paro:
+                    raise AccesoBandaDenegado(f"{exc} · {paro}") from paro
+                raise
             except BaseException:
-                await self._salida(BWD, False)
+                await self._salida(ENA, False)
                 raise
 
     async def conveyor_forward(self):

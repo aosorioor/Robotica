@@ -133,7 +133,7 @@ class Cliente(unittest.IsolatedAsyncioTestCase):
         for virtual in (False,True):
             abb=ABB(config,virtual)
             abb.leer=AsyncMock(return_value=dict(LIBRE,Pos_X=90,Pos_Y=210,Tipo_Pieza=2,
-                                                banda_auto=virtual,BWD_Conveyor=False))
+                                                banda_auto=virtual,ENA_Conveyor=False))
             escritos=[]
             for k in ["Pos_X","Pos_Y","Tipo_Pieza","HMI_Id"]:
                 abb.nodos[k]=AsyncMock()
@@ -153,6 +153,28 @@ class Cliente(unittest.IsolatedAsyncioTestCase):
 
 
 class Interfaz(unittest.TestCase):
+    def test_demora_opc_en_reposo_y_en_movimiento(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from scripts.hmi.ventana import Ventana
+        opc=Mock()
+        opc.fin.is_set.return_value=False
+        opc.ocupado.return_value=False
+        w=SimpleNamespace(opc=opc,estado=dict(LIBRE,ENA_Conveyor=False),t_opc=10,
+                          ciclo=Ciclo(),opc_demora=False,log=Mock(),error_opc=Mock())
+        Ventana.revisar_telemetria(w,11.6)
+        self.assertTrue(w.opc_demora)
+        self.assertFalse(w.estado)
+        opc.cerrar.assert_not_called()
+        w.estado=dict(LIBRE,ENA_Conveyor=False)
+        w.t_opc=12
+        Ventana.revisar_telemetria(w,12.1)
+        self.assertFalse(w.opc_demora)
+        opc.cerrar.assert_not_called()
+        w.estado["ENA_Conveyor"]=True
+        Ventana.revisar_telemetria(w,13.6)
+        opc.cerrar.assert_called_once()
+
     def test_camara_y_escala(self):
         from PySide6.QtWidgets import QApplication
         from PySide6.QtCore import QPointF
