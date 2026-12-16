@@ -1,0 +1,12 @@
+{
+  "referencia": "Workobject_5",
+  "medidas_confirmadas": false,
+  "centros_mm": {
+    "0": [0, 0], "1": [200, 0], "2": [400, 0],
+    "3": [400, 150], "4": [400, 300], "5": [200, 300],
+    "6": [0, 300], "7": [0, 150]
+  },
+  "error_max_mm": 2.0,
+  "eje_dedos_tcp_deg": null,
+  "roi_xywh": null
+}

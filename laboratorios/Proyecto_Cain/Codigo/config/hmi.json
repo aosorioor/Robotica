@@ -1,0 +1,14 @@
+{
+  "virtual": {
+    "controlador": "CAIN_Virtual",
+    "namespace": 3,
+    "modulo": "Module1"
+  },
+  "fisico": {
+    "url": "",
+    "controlador": "",
+    "namespace": 3,
+    "modulo": "Module1"
+  },
+  "estabilizacion_s": 1.0
+}

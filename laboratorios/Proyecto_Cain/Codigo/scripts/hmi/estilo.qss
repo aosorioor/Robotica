@@ -1,0 +1,17 @@
+QWidget { background:#111c2b; color:#e4edf6; font: 10pt "Segoe UI"; }
+QMainWindow, QTabWidget::pane {background:#101a28; border:0}
+QTabBar::tab { padding:9px 24px; background:#19283b; color:#acbdd0; border-bottom:3px solid #19283b }
+QTabBar::tab:selected {color:#73f1cc; border-bottom-color:#44dfb6}
+QPushButton,QComboBox,QDoubleSpinBox,QLineEdit {background:#203248; border:1px solid #344b63; padding:6px; border-radius:5px}
+QPushButton:hover { background:#34526d }
+QPushButton[primario=true] {background:#4de0ba; color:#0b2130; font-weight:600}
+QPushButton#parar {color:#ffa69c; border-color:#b56059}
+QPushButton:disabled,QLineEdit:disabled {background:#192638;color:#798a9c;border-color:#223348}
+QScrollArea {border:1px solid #273b51; border-radius:7px}
+QHeaderView::section {background:#203248; color:#c6d8ed; border:none; padding:5px}
+QTableWidget,QPlainTextEdit {background:#0c1623;alternate-background-color:#172638;gridline-color:#25364b;border:0;selection-background-color:#256e68}
+QPlainTextEdit {font:9pt "Segoe UI";padding:4px;color:#b3c9df}
+QLabel#marca {font: 700 13pt "Segoe UI";color:#63e1c1;padding:5px}
+QStatusBar {color:#ffca85}
+QSplitter::handle {background:#293d50}
+QToolTip {background:#19283b; color:white}

@@ -1,0 +1,131 @@
+from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,QDoubleSpinBox,
+    QTableWidget,QHeaderView,QTableWidgetItem,QPlainTextEdit,QAbstractItemView)
+from PySide6.QtCore import Qt
+from scripts.vision.proceso import NOMBRES
+from .calibracion import boton,rotulo,lateral
+from .visor import Visor
+
+
+class Operacion(QWidget):
+    def __init__(self,app):
+        super().__init__()
+        layout=QHBoxLayout(self)
+        izq=QVBoxLayout()
+        layout.addLayout(izq,1)
+        self.total=QLabel()
+        self.metricas=QLabel("— FPS    /    — ms")
+        self.metricas.setMinimumWidth(248)
+        self.metricas.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+        self.metricas.setWordWrap(True)
+        cab=QHBoxLayout()
+        cab.addWidget(self.total)
+        cab.addStretch()
+        cab.addWidget(self.metricas)
+        izq.addLayout(cab)
+        self.visor=Visor("Abre una imagen o inicia la cámara")
+        izq.addWidget(self.visor,3)
+        self.referencia=QLabel("Sin calibración · píxeles")
+        izq.addWidget(self.referencia)
+        self.tabla=QTableWidget(0,6)
+        self.tabla.setHorizontalHeaderLabels(["ID","Clase","Conf.","X · mm","Y · mm","Agarre"])
+        self.tabla.verticalHeader().hide()
+        self.tabla.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.tabla.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeToContents)
+        self.tabla.horizontalHeader().setSectionResizeMode(5,QHeaderView.ResizeToContents)
+        self.tabla.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tabla.setMinimumHeight(120)
+        self.tabla.setAlternatingRowColors(True)
+        izq.addWidget(self.tabla,1)
+        panel=QWidget()
+        layout.addWidget(lateral(panel))
+        v=QVBoxLayout(panel)
+        v.setSpacing(6)
+        v.addWidget(QLabel("<b>Controlador ABB</b>"))
+        self.perfil=QComboBox()
+        self.perfil.addItems(["Virtual · CAIN","Físico · solo lectura"])
+        v.addWidget(self.perfil)
+        self.enlace=boton("Conectar OPC UA",app.enlace)
+        v.addWidget(self.enlace)
+        self.estados={}
+        for k in ("OPC UA","Diagnóstico","RAPID","Robot","Cámara","Banda","Gripper","Señales","Ciclo"):
+            l=rotulo("")
+            self.estados[k]=l
+            v.addWidget(l)
+        fila=QHBoxLayout()
+        fila.addWidget(QLabel("Confianza mínima"))
+        self.conf=QDoubleSpinBox()
+        self.conf.setRange(.01,.99)
+        self.conf.setSingleStep(.05)
+        self.conf.setValue(.25)
+        self.conf.valueChanged.connect(app.invalidar)
+        fila.addWidget(self.conf)
+        v.addLayout(fila)
+        v.addWidget(rotulo("1 · Banda manual"))
+        self.manual=QWidget()
+        controles=QVBoxLayout(self.manual)
+        controles.setContentsMargins(0,0,0,0)
+        fila=QHBoxLayout()
+        self.sentido=QComboBox()
+        self.sentido.addItem("Avance","avance")
+        self.sentido.addItem("Retroceso","retroceso")
+        self.duracion=QDoubleSpinBox()
+        self.duracion.setRange(.1,30)
+        self.duracion.setSingleStep(.1)
+        self.duracion.setSuffix(" s")
+        self.duracion.setValue(app.preferencias.value("banda/segundos",1.0,type=float))
+        self.duracion.setToolTip("Duración de la orden de marcha en segundos")
+        fila.addWidget(self.sentido,1)
+        fila.addWidget(self.duracion,1)
+        controles.addLayout(fila)
+        self.deslizar=boton("Deslizar banda",app.mover_banda,True)
+        controles.addWidget(self.deslizar)
+        v.addWidget(self.manual)
+        self.paro_banda=boton("Parar banda",app.parar_banda)
+        self.paro_banda.setObjectName("parar")
+        v.addWidget(self.paro_banda)
+        self.info_banda=rotulo("Sin lectura de salidas")
+        v.addWidget(self.info_banda)
+        v.addWidget(rotulo("2 · Recogida virtual"))
+        self.automatico=QWidget()
+        auto=QVBoxLayout(self.automatico)
+        auto.setContentsMargins(0,0,0,0)
+        self.preparar=boton("Preparar pieza · DI_01",app.preparar_pieza)
+        auto.addWidget(self.preparar)
+        fila=QHBoxLayout()
+        self.inicio=boton("Recoger una pieza",app.iniciar,True)
+        auto.addWidget(self.inicio)
+        self.todas=boton("Recoger todas",lambda:app.iniciar(lote=True),True)
+        auto.addWidget(self.todas)
+        self.pausa=boton("Pausa",app.pausar)
+        self.parada=boton("Detener",app.parar)
+        self.parada.setObjectName("parar")
+        for b in (self.pausa,self.parada):
+            fila.addWidget(b)
+        auto.addLayout(fila)
+        v.addWidget(self.automatico)
+        self.guia=rotulo("")
+        self.guia.setStyleSheet("color:#ffca85")
+        v.addWidget(self.guia)
+        v.addWidget(rotulo("Parada operativa. No interrumpe una trayectoria enviada ni sustituye la parada de seguridad."))
+        self.log=QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(50)
+        self.log.setMinimumHeight(90)
+        v.addWidget(self.log,1)
+
+    def estado(self,k,texto,ok=None):
+        zona=self.estados[k]
+        color={None:"#9caec2",True:"#44dfb6",False:"#ffbc76"}[ok]
+        from html import escape
+        zona.setText(f'<span style="color:{color}">●</span>  <b>{k}</b>   {escape(texto)}')
+
+    def listar(self,piezas):
+        self.tabla.setRowCount(len(piezas))
+        for i,p in enumerate(piezas):
+            xy=p["xy"]
+            coords=["—","—"] if xy is None else [f"{n:.2f}" for n in xy]
+            valores=[str(p["id"]),NOMBRES[p["Tipo_Pieza"]],f'{p["confianza"]:.1%}',*coords,p["estado"]]
+            for j,t in enumerate(valores):
+                celda=QTableWidgetItem(t)
+                celda.setTextAlignment(Qt.AlignCenter)
+                self.tabla.setItem(i,j,celda)

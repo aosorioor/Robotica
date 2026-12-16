@@ -1,0 +1,10 @@
+.venv/
+certs/
+*.pem
+*.der
+*.key
+.env*
+__pycache__/
+*.pyc
+runs/
+config/*.local.ini
