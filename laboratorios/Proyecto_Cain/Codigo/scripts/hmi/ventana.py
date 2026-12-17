@@ -7,13 +7,14 @@ from PySide6.QtCore import QTimer, QSettings, QUrl
 from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QTabWidget,
     QLineEdit,QFileDialog,QInputDialog,QMessageBox)
 from scripts.lib.deteccion import ROOT
+from scripts.lib.registro import log
 from scripts.lib.camara import capturar
 from scripts.communication.abb import ABB
 from scripts.control.ciclo import Ciclo, libre, disponible
 from scripts.vision.proceso import NOMBRES
 from .calibracion import Calibracion,boton
 from .operacion import Operacion
-from .workers import Camara,Vision,Comunicacion,Deslizamiento
+from .workers import Camara,Vision,Comunicacion,Deslizamiento,Rearme
 
 
 class Ventana(QMainWindow):
@@ -29,6 +30,9 @@ class Ventana(QMainWindow):
         self.estado={}
         self.t_opc=self.t_frame=self.t_resultado=0
         self.opc_demora=False
+        self.rearme=None
+        self.pulsacion=None
+        self.pulsacion_banda=None
         self.version=0
         self.corte_video=False
         self.sin_video=False
@@ -75,6 +79,7 @@ class Ventana(QMainWindow):
         self.refrescar()
 
     def log(self,texto):
+        log.info("%s",texto)
         self.op.log.appendPlainText(datetime.now().strftime("%H:%M:%S")+"  "+texto)
         self.statusBar().showMessage(texto)
 
@@ -217,9 +222,16 @@ class Ventana(QMainWindow):
             return
         self.opc=Comunicacion(abb,user,clave)
         self.opc.aviso.connect(self.log)
+        self.opc.sin_activar.connect(self.orden_sin_activar)
         self.opc.error.connect(self.error_opc)
         self.opc.start()
-        self.log("Conectando al gateway")
+        self.log("Conectando al gateway · "+self.op.perfil.currentText())
+
+    def orden_sin_activar(self,orden,motivo):
+        if self.ciclo.pendiente is orden:
+            self.ciclo.fallo()
+            self.ciclo.ultimo=None
+            self.log(f"Orden {orden.numero} · {motivo}. HMI_Id no enviado. Sin reintento.")
 
     def error_opc(self,texto):
         self.opc_demora=False
@@ -227,17 +239,8 @@ class Ventana(QMainWindow):
         self.ciclo.fallo()
         self.log("OPC UA · "+texto)
 
-    def permite_preparar(self):
-        return bool(self.permite_marcha() and self.estado.get("escritura")
-                    and self.op.perfil.currentIndex()==0 and self.estado.get("ENA_Conveyor") is False
-                    and self.estado.get("HMI_Listo") is False)
-
-    def preparar_pieza(self):
-        if self.permite_preparar():
-            self.opc.entrada.append("preparar_di")
-
     def listo(self,lote=False):
-        return (self.permite_marcha() and (disponible(self.estado) or (lote and self.permite_preparar()))
+        return (self.permite_marcha() and disponible(self.estado)
                 and self.estado.get("ENA_Conveyor") is False
                 and not self.sin_video and self.estado.get("escritura")
                 and (self.op.perfil.currentIndex()==0 or (self.op.perfil.currentIndex()==2 and not lote))
@@ -246,30 +249,110 @@ class Ventana(QMainWindow):
                 and self.yolo.isChecked()
                 and monotonic()-self.t_resultado<2 and monotonic()-self.t_frame<1)
 
+    def pulsar_recogida(self):
+        self.pulsacion=monotonic() if self.listo() else None
+
+    def confirmar_recogida(self):
+        inicio,self.pulsacion=self.pulsacion,None
+        if inicio is None or not self.listo():
+            return
+        if self.op.perfil.currentIndex()==2:
+            if not self.isActiveWindow() or not 1<=monotonic()-inicio<=4:
+                return self.log("Para confirmar la recogida física mantén el botón 1 s y suelta antes de 4 s.")
+        self.corte_video=False
+        self.ciclo.iniciar(monotonic(),individual=True,
+                           pulsado_desde=inicio if self.op.perfil.currentIndex()==2 else None)
     def iniciar(self,lote=False):
         if not self.listo(lote):
             return self.log("Requiere cámara, YOLO, plano calibrado y controlador disponible")
-        accion="¿Recoger todas las piezas válidas en secuencia y preparar DI_01 automáticamente?" if lote else "¿Recoger una pieza?"
+        accion="¿Recoger todas las piezas válidas en secuencia?" if lote else "¿Recoger una pieza?"
         titulo="CAIN FÍSICO · movimiento real" if self.op.perfil.currentIndex()==2 else "CAIN Virtual"
         if QMessageBox.question(self,titulo,accion+" Confirma que la banda está inmóvil y la zona está libre.",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes and self.listo(lote):
             self.corte_video=False
             self.ciclo.iniciar(monotonic(),individual=True,lote=lote)
 
+    def restablecer_ciclo(self):
+        if not self.opc or self.opc.fin.is_set() or self.rearme or self.ciclo.activo or self.opc.ocupado():
+            return
+        if self.estado.get("HMI_Recuperable") is True:
+            conexion=self.opc
+            numero=self.estado["HMI_Id"]
+            if QMessageBox.question(self,"Descartar orden interrumpida",
+                    f"¿Descartar la orden {numero:g} sin mover el robot? Confirma que la pinza está "
+                    "vacía y la banda inmóvil. Home se solicita por separado.",
+                    QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+                return
+            if (conexion is not self.opc or conexion.fin.is_set() or conexion.ocupado()
+                    or self.estado.get("HMI_Recuperable") is not True or self.estado.get("HMI_Id")!=numero):
+                return self.log("Rearme cancelado · cambió el controlador")
+            conexion.entrada.append(Rearme(numero,monotonic()+2))
+        self.rearme=(self.opc,monotonic())
+        self.pulsacion=self.pulsacion_banda=None
+        self.ciclo.detener()
+        self.log("Restablecer · consultando RAPID, sin reenviar órdenes")
+        self.refrescar()
+
+    def comprobar_rearme(self):
+        conexion,inicio=self.rearme
+        s=self.estado
+        if conexion is not self.opc or conexion.fin.is_set() or monotonic()-inicio>5:
+            self.rearme=None
+            return self.log("Restablecer · no se recibió una lectura nueva")
+        if s.get("_inicio_consulta",0)<inicio or conexion.ocupado():
+            return
+        self.rearme=None
+        if not libre(s) or self.ciclo.pendiente:
+            if "HMI_Recuperable" not in s:
+                return self.log("Falta el módulo RAPID con recuperación o el gateway no publica sus variables.")
+            return self.log("RAPID no confirmó el rearme. Revisa main y los mensajes del FlexPendant.")
+        if s.get("ENA_Conveyor") is not False or not disponible(s) or s.get("bloqueo_irc5"):
+            return self.log("Restablecer · revisa la salida de banda y HMI_Listo en RAPID")
+        anterior=self.ciclo
+        self.ciclo=Ciclo(anterior.tiempo)
+        self.ciclo.contadores=anterior.contadores.copy()
+        self.log("Ciclo restablecido · sin movimientos ni reenvíos")
+
     def permite_marcha(self):
-        return bool(self.opc and not self.opc.fin.is_set() and not self.opc.ocupado()
+        return bool(not self.rearme and self.opc and not self.opc.fin.is_set() and not self.opc.ocupado()
+                    and not self.estado.get("bloqueo_irc5")
                     and self.estado.get("banda_auto") and monotonic()-self.t_opc<1.5
                     and libre(self.estado) and not self.ciclo.activo and not self.ciclo.pendiente)
 
+    def permite_home(self):
+        s=self.estado
+        return (self.permite_marcha() and disponible(s) and s.get("escritura")
+                and s.get("HMI_HomeOK") is True and s.get("ENA_Conveyor") is False
+                and s.get(self.opc.abb.pinza)==0)
+
+    def ir_home(self):
+        if not self.permite_home():
+            return
+        conexion=self.opc
+        fin=self.estado["HMI_Fin"]
+        if QMessageBox.question(self,"Ir a Home",self.op.perfil.currentText()+
+                " · ¿Volver desde la postura reconocida a Target_Home? Confirma que la pinza está vacía, "
+                "la banda inmóvil y el recorrido libre.",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+            return
+        if conexion is not self.opc or not self.permite_home() or self.estado["HMI_Fin"]!=fin:
+            return self.log("Home cancelado · cambió el estado del controlador")
+        orden=self.ciclo.solicitar_home(self.estado,monotonic())
+        if not orden:
+            return self.log("Home bloqueado · revisa la orden anterior")
+        conexion.entrada.append(orden)
+        self.log(f"Orden {orden.numero} solicitada · Home")
+
+    def pulsar_banda(self):
+        self.pulsacion_banda=monotonic() if self.permite_marcha() else None
+
     def mover_banda(self):
+        inicio,self.pulsacion_banda=self.pulsacion_banda,None
         if not self.permite_marcha():
             return self.log("Marcha no disponible. Revisa las señales y la orden RAPID.")
         sentido=self.op.sentido.currentData()
         segundos=self.op.duracion.value()
         if self.op.perfil.currentIndex()==2:
-            if QMessageBox.question(self,"CAIN FÍSICO · banda real",
-                    f"¿Solicitar {sentido} por {segundos:.2f} s? Si se pierde la conexión, el paro remoto puede fallar.",
-                    QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes or not self.permite_marcha():
-                return
+            if inicio is None or not self.isActiveWindow() or not 1<=monotonic()-inicio<=4:
+                return self.log("Banda física · mantén 1 s y suelta antes de 4 s")
         self.preferencias.setValue("banda/segundos",segundos)
         self.opc.entrada.append(Deslizamiento(sentido,segundos))
         self.log(f"Banda manual · {sentido} durante {segundos:.2f} s")
@@ -300,14 +383,36 @@ class Ventana(QMainWindow):
         if not self.estado and not self.opc_demora:
             return
         edad=ahora-self.t_opc
-        maniobra=(self.ciclo.activo or self.ciclo.pendiente or self.opc.ocupado()
-                  or self.estado.get("ENA_Conveyor") is True or self.estado.get("Ocupado")
-                  or self.estado.get("HMI_Id")!=self.estado.get("HMI_Fin"))
-        if maniobra or edad>4.5:
+        orden=self.ciclo.pendiente
+        # Preparar XY no activa RAPID. Exigir lectura nueva y visión antes de HMI_Id.
+        if (orden and orden.revisar_vision and not orden.activando
+                and not orden.cancelada.is_set() and edad<=4.5
+                and not self.opc.banda_manual.is_set()
+                and (self.opc_demora or self.estado.get("ENA_Conveyor") is False)):
+            if not self.opc_demora:
+                self.log("OPC UA · verificando coordenadas, mandos bloqueados")
+            self.opc_demora=True
+            self.estado={}
+            return
+        if (self.opc.banda_manual.is_set() and not self.ciclo.activo
+                and not self.ciclo.pendiente and edad<=4.5):
+            if not self.opc_demora:
+                self.opc.solicitar_paro()
+                self.log(f"Banda · {edad:.2f} s sin lectura. Paro solicitado, sin reanudar.")
+            self.opc_demora=True
+            self.estado={}
+            return
+        if (edad>4.5 or self.estado.get("ENA_Conveyor") is True
+                or (self.opc.ocupado() and not self.ciclo.pendiente and not self.opc_demora)):
             self.error_opc(f"Telemetría vencida · {edad:.2f} s sin lectura")
             self.opc.cerrar()
         else:
             if not self.opc_demora:
+                if self.ciclo.activo or self.ciclo.pendiente:
+                    # Cancelar antes de HMI_Id si aún es posible. Si ya salió,
+                    # conservar la orden para conciliarla con HMI_Fin.
+                    self.ciclo.detener("Lectura demorada · ciclo detenido")
+                    self.log(f"OPC UA · {edad:.2f} s sin lectura. Ciclo detenido, sin reenvío.")
                 self.log("OPC UA · lectura demorada, mandos bloqueados")
             self.opc_demora=True
             self.estado={}
@@ -343,6 +448,7 @@ class Ventana(QMainWindow):
                     self.retener_frame()
         if self.opc:
             if self.opc.isFinished():
+                self.log("OPC UA · sesión finalizada")
                 self.opc_demora=False
                 self.estado={}
                 self.opc=None
@@ -353,7 +459,10 @@ class Ventana(QMainWindow):
                 self.t_opc,self.estado=self.opc.salida.pop()
             self.revisar_telemetria(monotonic())
         try:
-            self.ciclo.actualizar(self.estado,ahora)
+            if not self.opc_demora:
+                self.ciclo.actualizar(self.estado,ahora)
+            if self.rearme:
+                self.comprobar_rearme()
             if self.vision.salida:
                 version,t,vista,piezas,ms,total=self.vision.salida.pop()
                 vigente=t==self.t_frame if self.sin_video else self.fija or ahora-t<2
@@ -364,13 +473,16 @@ class Ventana(QMainWindow):
                     self.t_resultado=ahora
                     self.op.visor.mostrar(vista,self.cal.plano)
                     self.op.listar(piezas)
+                    pendiente=self.ciclo.pendiente
+                    if pendiente and pendiente.revisar_vision and not self.sin_video and not self.fija:
+                        pendiente.observar_agarre(piezas,t)
                     self.op.metricas.setText((f"{fps:.1f} FPS" if fps else "Imagen")+f"   ·   YOLO {ms:.0f} ms   ·   Total {total:.0f} ms")
                     if self.ciclo.activo and self.opc and self.estado and not self.fija and not self.sin_video:
                         orden=self.ciclo.observar(piezas,t,self.estado,ahora)
-                        if orden=="preparar_di":
-                            self.opc.entrada.append(orden)
-                            self.log("Lote · preparando DI_01 virtual")
-                        elif orden:
+                        if orden:
+                            orden.revisar_vision=not self.opc.abb.virtual
+                            if orden.revisar_vision:
+                                orden.observar_agarre(piezas,t)
                             self.opc.entrada.append(orden)
                             self.log(f"Orden {orden.numero} solicitada · {NOMBRES[orden.clase]}")
             if not self.sin_video and not self.fija and self.yolo.isChecked() and self.actual is not None and ahora-self.t_resultado>2:
@@ -389,19 +501,24 @@ class Ventana(QMainWindow):
         self.refrescar()
 
     def guia_ciclo(self):
+        if not self.opc:
+            if self.corte_video and not self.sin_video and not self.t_resultado:
+                return "Video recuperado. Comprueba el encuadre. Sin conexión OPC UA."
+            return "Sin conexión OPC UA. Selecciona el controlador arriba y pulsa Conectar OPC UA."
+        if not self.estado:
+            return "Sin datos actuales del controlador. Esperando lectura OPC UA."
+        if self.estado.get("bloqueo_irc5"):
+            return self.estado["estado_irc5"]+". Revisa el registro del FlexPendant."
         c=self.ciclo
-        if c.pendiente:
-            return "Orden en curso. Comprueba su finalización en RAPID."
         s=self.estado
-        if ("HMI_Id" in s and "HMI_Fin" in s and s["HMI_Id"]!=s["HMI_Fin"]
-                and s.get("Ocupado") is False):
-            return "Orden sin confirmar. Revisa el puntero RAPID y los mensajes del controlador antes de reiniciar."
+        if c.pendiente or s.get("Ocupado") or s.get("HMI_Id")!=s.get("HMI_Fin"):
+            return ""
         if self.sin_video:
             return "Datos congelados. Envíos bloqueados hasta recuperar y verificar la imagen."
         if c.pausa:
             return "Ciclo pausado."
         if c.estado=="Esperando RAPID":
-            return "Banda deshabilitada. Esperando DI_01 y HMI_Listo para recoger."
+            return "Esperando confirmación de RAPID."
         if c.lote and c.activo:
             return "Recogida en serie · usando imágenes nuevas con la banda inmóvil."
         if c.estado=="Localización":
@@ -414,10 +531,6 @@ class Ventana(QMainWindow):
             return "Espera a que termine el desplazamiento o pulsa Parar banda."
         if not self.cal.plano:
             return "Calcula o carga la calibración de Workobject_5."
-        if self.permite_preparar():
-            return "Con main en espera, pulsa Preparar pieza para cambiar DI_01 de 0 a 1."
-        if not disponible(s):
-            return "Para recoger se requieren DI_01 y HMI_Listo activos y robot libre."
         if self.listo():
             return "Confirma que la banda está inmóvil antes de recoger una pieza."
         return ""
@@ -435,28 +548,43 @@ class Ventana(QMainWindow):
         o.perfil.setEnabled(not self.opc)
         o.enlace.setText("Desconectar" if self.opc else "Conectar OPC UA")
         o.conf.setEnabled(not bloqueado)
-        o.preparar.setEnabled(self.permite_preparar())
-        o.preparar.setText("Pieza preparada · DI_01" if disponible(s) else "Preparar pieza · DI_01")
         o.guia.setText(self.guia_ciclo())
-        o.inicio.setEnabled(not bloqueado and bool(self.listo()))
+        o.guia.setVisible(bool(o.guia.text()))
+        habilitado=not bloqueado and bool(self.listo())
+        if not habilitado:
+            self.pulsacion=None
+        o.inicio.setEnabled(habilitado)
+        o.inicio.setText("Recoger · mantener 1 s y soltar" if o.perfil.currentIndex()==2 else "Recoger una pieza")
         o.todas.setEnabled(not bloqueado and bool(self.listo(lote=True)))
-        o.preparar.setVisible(o.perfil.currentIndex()==0)
         o.todas.setVisible(o.perfil.currentIndex()==0)
-        o.inicio.setToolTip("Requiere permiso de operación, banda deshabilitada, cámara, YOLO y plano calibrado")
+        o.inicio.setToolTip("Al soltar solicitas movimiento real. Comprueba la zona libre y la banda inmóvil."
+                            if o.perfil.currentIndex()==2 else "Recoger una pieza en la simulación")
         o.pausa.setEnabled(c.activo)
         o.pausa.setText("Reanudar" if c.pausa else "Pausa")
         libre_mando=not bloqueado and not (self.opc and self.opc.ocupado())
         o.parada.setEnabled(bool(c.activo or c.pendiente))
+        o.home.setEnabled(bool(self.permite_home()))
+        o.rearme.setEnabled(bool(self.opc and not self.opc.fin.is_set() and not self.rearme
+                                 and not c.activo and not self.opc.ocupado()))
+        o.rearme.setText("Consultando RAPID…" if self.rearme else
+                         "Descartar orden y restablecer" if s.get("HMI_Recuperable") else "Restablecer ciclo")
+        o.home.setToolTip("Disponible desde una postura reconocida por RAPID, con la pinza vacía.")
         o.duracion.setEnabled(libre_mando)
         o.sentido.setEnabled(libre_mando)
         o.deslizar.setEnabled(self.permite_marcha())
+        if not o.deslizar.isEnabled():
+            self.pulsacion_banda=None
         hasta=self.opc.hasta if self.opc else 0
-        o.deslizar.setText(f"Tiempo restante · {max(0,hasta-monotonic()):.2f} s" if hasta else "Deslizar banda")
+        texto_banda="Deslizar banda · mantener 1 s y soltar" if o.perfil.currentIndex()==2 else "Deslizar banda"
+        o.deslizar.setText(f"Tiempo restante · {max(0,hasta-monotonic()):.2f} s" if hasta else texto_banda)
         o.paro_banda.setEnabled(bool(s.get("banda_auto") and (not bloqueado or s.get("ENA_Conveyor") is True)))
         modo="Virtual HMI" if o.perfil.currentIndex()==0 else "FÍSICO · operación"
         o.estado("OPC UA",(modo if s.get("escritura") else "Solo lectura") if s else
                  ("Lectura demorada · mandos bloqueados" if self.opc_demora else
                   "En conexión" if self.opc else "Desconectado"),bool(s))
+        o.estados["IRC5"].setVisible(bool(s.get("estado_irc5")))
+        if s.get("estado_irc5"):
+            o.estado("IRC5",s["estado_irc5"],not s["bloqueo_irc5"])
         aviso=s.get("diagnostico","")
         o.estados["Diagnóstico"].setVisible(bool(aviso))
         if aviso:
@@ -489,12 +617,12 @@ class Ventana(QMainWindow):
             o.info_banda.setToolTip("")
         o.estado("Gripper","Sin retorno de posición")
         pinza=s.get("pinza","DO_01" if o.perfil.currentIndex()==0 else "DO_05")
-        o.estado("Señales",f"DI_01 = {s.get('DI_01','—')}   {pinza} = {s.get(pinza,'—')}")
+        o.estado("Señales",f"{pinza} = {s.get(pinza,'—')}")
         o.estado("Ciclo",c.estado,c.activo and not c.pausa)
         o.total.setText("Fin RAPID   ·   "+"     ".join(f"{n}  {c.contadores[i]}" for i,n in enumerate(NOMBRES)))
         if c.estado!=self.ultimo_estado:
             self.ultimo_estado=c.estado
-            o.log.appendPlainText("Ciclo · "+c.estado)
+            self.log("Ciclo · "+c.estado)
 
     def closeEvent(self,event):
         self.timer.stop()

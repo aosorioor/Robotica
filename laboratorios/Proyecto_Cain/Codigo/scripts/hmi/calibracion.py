@@ -1,8 +1,11 @@
 from pathlib import Path
 import numpy as np
-from PySide6.QtCore import Signal, Qt
+import re
+from PySide6.QtCore import Signal, Qt, QEvent
+from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QGridLayout,QLabel,QLineEdit,
-    QPushButton,QFileDialog,QSplitter,QScrollArea)
+    QPushButton,QFileDialog,QSplitter,QScrollArea,QComboBox)
 from scripts.vision.plano import Plano
 from scripts.lib.deteccion import ROOT
 from .visor import Visor
@@ -28,6 +31,33 @@ def lateral(panel):
     area.setMaximumWidth(390)
     area.setWidget(panel)
     return area
+
+
+def tabla_xy(texto):
+    filas=[]
+    for linea in texto.splitlines():
+        if not linea.strip():
+            continue
+        linea=linea.strip(" \r\ufeff")
+        if "\t" in linea or ";" in linea:
+            partes=re.split(r"[\t;]",linea)
+        elif linea.count(",")==1:
+            partes=linea.split(",")
+        else:
+            partes=linea.split()
+        filas.append([p.strip() for p in partes])
+    if len(filas)==5 and [p.lower() for p in filas[0]] in (
+            ["x","y"],["punto","x","y"],["punto","x · mm","y · mm"]):
+        filas.pop(0)
+    if len(filas)!=4:
+        raise ValueError("Pega cuatro filas con X e Y en orden P1–P4.")
+    for i,fila in enumerate(filas,1):
+        if len(fila)==3 and fila[0].upper()==f"P{i}":
+            fila.pop(0)
+        if len(fila)!=2 or not all(re.fullmatch(r"[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?",p)
+                                   and np.isfinite(float(p.replace(",","."))) for p in fila):
+            raise ValueError(f"Revisa P{i}. Se esperan dos valores numéricos X e Y.")
+    return filas
 
 
 class Calibracion(QWidget):
@@ -66,7 +96,11 @@ class Calibracion(QWidget):
         panel=QWidget()
         layout.addWidget(lateral(panel))
         v=QVBoxLayout(panel)
-        v.addWidget(QLabel("<b>Referencias  /  Workobject_5</b>"))
+        v.addWidget(QLabel("<b>Marco de las medidas P1–P4</b>"))
+        self.marco=QComboBox()
+        self.marco.addItems(["Workobject_5","Base"])
+        self.marco.currentIndexChanged.connect(lambda _:self.invalidar())
+        v.addWidget(self.marco)
         v.addWidget(rotulo("Congela la cámara y marca las cuatro esquinas en orden perimetral. Usa P1–P4 para corregir un punto."))
         v.addWidget(boton("Congelar fotograma",self.congelar.emit))
         tabla=QGridLayout()
@@ -83,11 +117,16 @@ class Calibracion(QWidget):
                 campo=QLineEdit()
                 campo.setPlaceholderText("—")
                 campo.setMaximumWidth(103)
+                campo.installEventFilter(self)
                 campo.textEdited.connect(self.invalidar)
                 tabla.addWidget(campo,i+1,j+1)
                 fila.append(campo)
             self.campos.append(fila)
         v.addLayout(tabla)
+        acciones=QHBoxLayout()
+        acciones.addWidget(boton("Copiar tabla",self.copiar_tabla))
+        acciones.addWidget(boton("Pegar tabla",self.pegar_tabla))
+        v.addLayout(acciones)
         v.addWidget(boton("Calcular homografía",self.calcular,True))
         self.dimension=rotulo("Sin calibración")
         v.addWidget(self.dimension)
@@ -97,6 +136,38 @@ class Calibracion(QWidget):
         v.addWidget(boton("Cargar JSON",self.cargar))
         v.addWidget(boton("Reiniciar referencias",self.reiniciar))
         v.addStretch()
+
+    def eventFilter(self,obj,event):
+        if event.type()==QEvent.Type.KeyPress:
+            if event.matches(QKeySequence.StandardKey.Paste):
+                texto=QApplication.clipboard().text()
+                if "\t" in texto or len(texto.splitlines())>1:
+                    self.pegar_tabla()
+                    return True
+            if event.matches(QKeySequence.StandardKey.Copy) and not obj.hasSelectedText():
+                self.copiar_tabla()
+                return True
+        return super().eventFilter(obj,event)
+
+    def copiar_tabla(self):
+        texto="\n".join("\t".join(c.text().strip() for c in fila) for fila in self.campos)
+        try:
+            tabla_xy(texto)
+        except ValueError as exc:
+            return self.mensaje.emit(str(exc))
+        QApplication.clipboard().setText(texto)
+        self.mensaje.emit("P1–P4 copiados en dos columnas X e Y.")
+
+    def pegar_tabla(self):
+        try:
+            filas=tabla_xy(QApplication.clipboard().text())
+        except ValueError as exc:
+            return self.mensaje.emit(str(exc))
+        for campos,valores in zip(self.campos,filas):
+            for campo,valor in zip(campos,valores):
+                campo.setText(valor)
+        self.invalidar()
+        self.mensaje.emit(f"P1–P4 pegados en {self.marco.currentText()}. Revisa el marco y calcula la homografía.")
 
     def imagen(self,img,fija):
         self.img=img
@@ -192,7 +263,7 @@ class Calibracion(QWidget):
             if not self.fija or len(self.puntos)!=4:
                 raise ValueError("Faltan la imagen congelada o las cuatro esquinas")
             mm=[[float(c.text().replace(",",".")) for c in fila] for fila in self.campos]
-            plano=Plano(self.img.shape[1::-1],self.puntos,mm,self.zona or None)
+            plano=Plano(self.img.shape[1::-1],self.puntos,mm,self.zona or None,self.marco.currentText())
             self.aplicar(plano)
         except (ValueError,ArithmeticError) as e:
             self.zona=[]
@@ -201,12 +272,15 @@ class Calibracion(QWidget):
             self.mensaje.emit(str(e))
 
     def aplicar(self,plano):
+        self.marco.blockSignals(True)
+        self.marco.setCurrentText(plano.marco)
+        self.marco.blockSignals(False)
         self.plano=plano
         self.modo="consulta"
         self.reemplazo=None
         self.puntos=plano.px.tolist()
         self.zona=[]
-        for fila,par in zip(self.campos,plano.mm):
+        for fila,par in zip(self.campos,plano.medidas):
             for campo,valor in zip(fila,par):
                 campo.setText(str(valor))
         lados=np.linalg.norm(plano.mm-np.roll(plano.mm,-1,axis=0),axis=1)

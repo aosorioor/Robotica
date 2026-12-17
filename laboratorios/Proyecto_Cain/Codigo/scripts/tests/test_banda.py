@@ -21,6 +21,11 @@ class Banda(IsolatedAsyncioTestCase):
         self.valores.update({k:False for k in BOOL|{DIR,ENA,"DI_01","DO_05"}})
         self.historial=[]
         self.abb.client=AsyncMock()
+        async def escribir_lote(nodes,values,raise_on_partial_error):
+            for nodo,valor in zip(nodes,values):
+                await nodo.write_value(valor)
+            return [ua.StatusCode() for _ in nodes]
+        self.abb.client.write_values.side_effect=escribir_lote
         self.abb.client.read_values.side_effect=lambda nodes:[self.valores[n.nombre] for n in nodes]
         nodos={}
         for i,k in enumerate(self.valores):
@@ -61,6 +66,10 @@ class Banda(IsolatedAsyncioTestCase):
         a=ABB(cfg,False,operar_fisico=True)
         self.assertFalse(a.escritura)
         nodos=self.abb.nodos
+        self.valores.update(OperatingMode=2,ControllerState=3,ControllerExecutionState=2)
+        for nombre in ("OperatingMode","ControllerState","ControllerExecutionState"):
+            nodos[nombre]=AsyncMock()
+            nodos[nombre].nombre=nombre
         for k,n in nodos.items():
             n.read_browse_name.return_value=ua.QualifiedName(k,3)
             n.read_data_type_as_variant_type.return_value=ua.VariantType.Float if k in NUM else ua.VariantType.Boolean
@@ -74,12 +83,17 @@ class Banda(IsolatedAsyncioTestCase):
         with patch("scripts.communication.abb.cliente_seguro",new=AsyncMock(return_value=cliente)):
             await a.abrir("","")
             self.assertTrue(a.escritura and a.banda_escritura)
-            self.assertFalse(self.historial)
+            estado=await a.leer()
+            self.assertIn("GuardStop",estado["estado_irc5"])
             with self.assertRaises(RuntimeError):
-                await a.preparar_pieza_virtual()
+                await a.conveyor_forward()
+            with self.assertRaisesRegex(RuntimeError,"GuardStop"):
+                await a.enviar(Orden(1,1,(22,32),monotonic()+2,Event()))
+            self.assertFalse(self.historial)
+            self.valores.update(OperatingMode=0,ControllerState=2,ControllerExecutionState=1)
             await a.conveyor_forward()
             await a.conveyor_stop()
-            self.valores.update(DI_01=True,HMI_Listo=True)
+            self.valores.update(DI_01=False,HMI_Listo=True)
             await a.enviar(Orden(1,1,(22,32),monotonic()+2,Event()))
             self.assertEqual([k for k,v in self.historial],
                              [ENA,DIR,ENA,ENA,"Pos_X","Pos_Y","Tipo_Pieza","HMI_Id"])
@@ -88,25 +102,52 @@ class Banda(IsolatedAsyncioTestCase):
             await b.abrir("","")
             self.assertFalse(b.escritura or b.banda_escritura)
 
-    async def test_preparar_virtual(self):
-        self.valores["DI_01"]=True
-        await self.abb.preparar_pieza_virtual()
-        self.assertEqual(self.historial,[("DI_01",False),("DI_01",True)])
+    async def test_rearme_solo_si_rapid_espera_y_sin_movimiento(self):
+        from scripts.hmi.workers import Rearme
+        self.abb.pinza="DO_05"
+        self.valores.update(HMI_Id=1,HMI_Fin=0,Ocupado=True,HMI_Listo=False)
+        w=Comunicacion(self.abb,"","")
+        for estado in [dict(HMI_Recuperable=False),dict(HMI_Recuperable=True,DO_05=True),
+                       dict(DO_05=False,ENA_Conveyor=True),dict(ENA_Conveyor=False,HMI_Id=2)]:
+            self.valores.update(estado)
+            w.entrada.append(Rearme(1,monotonic()+2))
+            await w.procesar_solicitud()
+            self.assertFalse(self.historial)
+        self.valores["HMI_Id"]=1
+        w.entrada.append(Rearme(1,monotonic()+2))
+        await w.procesar_solicitud()
+        self.assertEqual(self.historial,[("HMI_Rearmar",True)])
 
-    async def test_bloqueos_di(self):
-        for k,v in [("Ocupado",True),("HMI_Id",1),(ENA,True),("HMI_Listo",True)]:
-            anterior=self.valores[k]
-            self.valores[k]=v
-            with self.assertRaises(RuntimeError):
-                await self.abb.preparar_pieza_virtual()
-            self.valores[k]=anterior
-        self.abb.nodos["DI_01"].get_user_access_level.return_value={ua.AccessLevel.CurrentRead}
-        with self.assertRaisesRegex(RuntimeError,"solo lectura"):
-            await self.abb.preparar_pieza_virtual()
-        self.abb.virtual=False
-        with self.assertRaisesRegex(RuntimeError,"virtual"):
-            await self.abb.preparar_pieza_virtual()
+    async def test_rechazo_sin_contar_ni_repetir(self):
+        c=Ciclo()
+        c.activo=c.individual=c.lote=True
+        c.pendiente=Orden(1,1,(1,2),monotonic()+2,Event())
+        c.actualizar(dict(HMI_Id=1,HMI_Fin=1,Ocupado=False,HMI_Rechazo=True,
+                          banda_auto=True,ENA_Conveyor=False),monotonic())
+        self.assertFalse(c.activo)
+        self.assertIsNone(c.pendiente)
+        self.assertEqual(c.contadores,[0,0,0])
+
+    async def test_home_solo_tras_descarga(self):
+        c=Ciclo()
+        self.abb.pinza="DO_05"
+        self.valores.update(HMI_Listo=True,HMI_HomeOK=True)
+        s=await self.abb.leer()
+        for bloqueo in [dict(HMI_Id=9,HMI_Fin=8),dict(Ocupado=True),dict(HMI_HomeOK=False),
+                        dict(ENA_Conveyor=True),dict(bloqueo_irc5=True)]:
+            self.assertIsNone(c.solicitar_home(dict(s,**bloqueo),monotonic()))
+        orden=c.solicitar_home(s,monotonic())
+        self.assertIsNotNone(orden)
+        self.valores["DO_05"]=True
+        with self.assertRaisesRegex(RuntimeError,"pinza"):
+            await self.abb.enviar(orden)
         self.assertFalse(self.historial)
+        self.valores["DO_05"]=False
+        await self.abb.enviar(orden)
+        self.assertEqual(self.historial,[("Tipo_Pieza",3),("HMI_Id",1)])
+        c.actualizar(dict(s,HMI_Id=1,HMI_Fin=1,HMI_HomeOK=False),monotonic())
+        self.assertIsNone(c.pendiente)
+        self.assertEqual(c.contadores,[0,0,0])
 
     async def test_mandos(self):
         self.assertEqual(self.historial,[])
@@ -173,12 +214,36 @@ class Banda(IsolatedAsyncioTestCase):
         self.assertIn("sin confirmar",s["problema_banda"])
         self.assertFalse(w.parada.is_set())
 
+    async def test_conflicto_durante_deslizamiento(self):
+        w=Comunicacion(self.abb,"","")
+        w.entrada.append(Deslizamiento("avance",2))
+        await w.atender_mandos()
+        self.valores["Ocupado"]=True
+        actual=await w.supervisar_banda(await self.abb.leer())
+        self.assertFalse(actual[ENA])
+        self.assertFalse(w.fin.is_set())
+        self.assertIsNone(w.temporizador)
+        self.assertEqual(self.historial,[(ENA,False),(DIR,True),(ENA,True),(ENA,False)])
+
     async def test_prioridad_paro(self):
         w=Comunicacion(self.abb,"","")
         w.entrada.append("avance")
         w.solicitar_paro()
         await w.procesar_solicitud()
         self.assertFalse(w.entrada)
+        self.assertEqual(self.historial,[(ENA,False)])
+
+    async def test_paro_durante_validacion_de_marcha(self):
+        w=Comunicacion(self.abb,"","")
+        def interrumpir(s):
+            w.publicar(s)
+            w.solicitar_paro()
+        self.abb.publicar_banda=interrumpir
+        w.entrada.append(Deslizamiento("avance",2))
+        await w.atender_mandos()
+        self.assertFalse(w.salida[-1][1][ENA])
+        self.assertIsNone(w.temporizador)
+        await w.atender_mandos()
         self.assertEqual(self.historial,[(ENA,False)])
 
     async def test_deslizamiento_temporizado(self):
@@ -204,6 +269,81 @@ class Banda(IsolatedAsyncioTestCase):
         self.assertFalse(self.valores[ENA])
         self.assertFalse(w.ocupado())
 
+    async def test_rechazo_parcial_sin_activacion(self):
+        self.valores.update(HMI_Listo=True,DI_01=False)
+        self.abb.client.write_values.side_effect=None
+        self.abb.client.write_values.return_value=[
+            ua.StatusCode(),ua.StatusCode(ua.StatusCodes.BadUserAccessDenied),ua.StatusCode()]
+        w=Comunicacion(self.abb,"","")
+        errores=[]
+        w.sin_activar.connect(lambda o,m:errores.append(m))
+        w.entrada.append(Orden(1,2,(1,2),monotonic()+2,Event()))
+        await w.procesar_solicitud()
+        self.assertIn("Pos_Y",errores[0])
+        self.assertFalse(w.fin.is_set())
+        self.abb.nodos["HMI_Id"].write_value.assert_not_awaited()
+
+    async def test_latencia_actualiza_telemetria_sin_extender_orden(self):
+        self.valores.update(HMI_Listo=True,DI_01=False)
+        muestras=[]
+        o=Orden(1,2,(-128.365,-43.901),12,Event())
+        with patch("scripts.communication.abb.monotonic",side_effect=[10.1,12.1]):
+            with self.assertRaisesRegex(RuntimeError,"vencido"):
+                await self.abb.enviar(o,muestras.append)
+        self.assertEqual(len(muestras),2)
+        self.assertEqual(muestras[-1]["Tipo_Pieza"],2)
+        self.abb.client.write_values.assert_awaited_once()
+        self.abb.nodos["HMI_Id"].write_value.assert_not_awaited()
+
+    async def test_reutilizar_lectura_reciente(self):
+        self.valores.update(HMI_Listo=True)
+        previa=await self.abb.leer(resumen=True)
+        self.assertNotIn("Pos_X",previa)
+        self.assertIn(ENA,previa)
+        self.abb.client.read_values.reset_mock()
+        orden=Orden(1,2,(1,2),monotonic()+2,Event())
+        await self.abb.enviar(orden,previa=(monotonic(),previa))
+        self.abb.client.read_values.assert_awaited_once()
+        self.assertEqual(self.historial[-1],("HMI_Id",1))
+
+    async def test_primera_deteccion_reciente_sin_espera(self):
+        self.valores.update(HMI_Listo=True)
+        orden=Orden(1,1,(1,2),12,Event(),revisar_vision=True)
+        orden.observar_agarre([dict(Tipo_Pieza=1,xy=(1,2))],10)
+        with (patch("scripts.communication.abb.monotonic",return_value=10.4),
+              patch("scripts.communication.abb.asyncio.sleep",new=AsyncMock()) as esperar):
+            await self.abb.enviar(orden)
+            esperar.assert_not_awaited()
+        self.abb.nodos["HMI_Id"].write_value.assert_awaited_once()
+
+    async def test_latencia_cain_con_vision_actualizada(self):
+        self.valores.update(HMI_Listo=True)
+        # Cuadro original en t=10. La verificación termina a los 3.297 s.
+        for xy,t,error in [((5,2),13.1,"desplazado"),((1,2),12.3,"fuera de plazo"),((1,2),13.1,None)]:
+            orden=Orden(1,2,(1,2),12,Event(),revisar_vision=True)
+            def publicar(s):
+                if "Pos_X" in s:
+                    orden.observar_agarre([dict(Tipo_Pieza=2,xy=xy)],t)
+            with patch("scripts.communication.abb.monotonic",return_value=13.297) as reloj:
+                reloj.side_effect=lambda: 10.715 if reloj.call_count==1 else 13.297
+                if error:
+                    with self.assertRaisesRegex(RuntimeError,error):
+                        await self.abb.enviar(orden,publicar)
+                    self.abb.nodos["HMI_Id"].write_value.assert_not_awaited()
+                else:
+                    await self.abb.enviar(orden,publicar)
+                    self.abb.nodos["HMI_Id"].write_value.assert_awaited_once()
+
+    async def test_respuesta_id_perdida_sin_reenvio(self):
+        self.valores.update(HMI_Listo=True,DI_01=False)
+        escritura=self.abb.nodos["HMI_Id"].write_value
+        escritura.side_effect=TimeoutError("Sin respuesta")
+        with self.assertLogs("cain.hmi",level="ERROR") as registro:
+            with self.assertRaises(TimeoutError):
+                await self.abb.enviar(Orden(1,2,(1,2),monotonic()+2,Event()))
+        escritura.assert_awaited_once()
+        self.assertIn("HMI_Id sin confirmar",registro.output[0])
+
     async def test_orden_con_motor_habilitado(self):
         self.valores.update(HMI_Listo=True,DI_01=True,ENA_Conveyor=True)
         with self.assertRaises(RuntimeError):
@@ -214,7 +354,7 @@ class Banda(IsolatedAsyncioTestCase):
         c=Ciclo()
         t=monotonic()
         c.iniciar(t,lote=True)
-        self.valores.update(HMI_Listo=True,DI_01=True)
+        self.valores.update(HMI_Listo=True,DI_01=False)
         s=await self.abb.leer()
         piezas=[dict(Tipo_Pieza=1,xy=[22,32],confianza=.91),
                 dict(Tipo_Pieza=1,xy=[122,32],confianza=.81)]
@@ -231,8 +371,7 @@ class Banda(IsolatedAsyncioTestCase):
         c.actualizar(s,t+3)
         c.actualizar(s,t+4)
         self.assertIsNone(c.observar(piezas,t+3.9,s,t+4))
-        self.assertEqual(c.observar(piezas,t+4,s,t+4),"preparar_di")
-        await self.abb.preparar_pieza_virtual()
+        self.assertIsNone(c.observar(piezas,t+4,s,t+4))
         self.valores.update(HMI_Listo=True)
         s=await self.abb.leer()
         c.actualizar(s,t+5)
@@ -253,7 +392,7 @@ class Banda(IsolatedAsyncioTestCase):
         s=await self.abb.leer()
         c.actualizar(s,1)
         p=[dict(Tipo_Pieza=1,xy=[22,32],confianza=.91)]
-        self.assertEqual(c.observar(p,1,s,1),"preparar_di")
+        self.assertIsNone(c.observar(p,1,s,1))
         c.actualizar(s,8)
         self.assertFalse(c.activo)
         self.assertIsNone(c.observar(p,8,s,8))

@@ -30,14 +30,19 @@ MODULE Module1
     PERS num HMI_Id := 0;
     PERS num HMI_Fin := 0;
     PERS bool HMI_Listo := FALSE;
+    PERS bool HMI_HomeOK := FALSE;
+    VAR jointtarget FinRecogida;
+    PERS bool HMI_Recuperable := FALSE;
+    PERS bool HMI_Rearmar := FALSE;
+    PERS bool HMI_Rechazo := FALSE;
     VAR robtarget HMI_Target;
     VAR num HMI_Actual;
 
     ! Solo para la copia virtual, con la HMI desconectada y la tarea parada.
     ! Ejecutar esta rutina directamente tras comprobar que no hubo movimiento.
     PROC DescartarOrdenVirtual()
-        IF Ocupado OR HMI_Listo OR DI_01 = 1 THEN
-            TPWrite "Cancelacion bloqueada. Revisar estado y DI_01";
+        IF Ocupado OR HMI_Listo THEN
+            TPWrite "Cancelacion bloqueada. Revisar estado";
             RETURN;
         ENDIF
         IF HMI_Id = HMI_Fin THEN
@@ -48,55 +53,162 @@ MODULE Module1
         TPWrite "Orden descartada. Volver a main";
     ENDPROC
 
+    FUNC bool CoincidePostura(jointtarget referencia)
+        VAR jointtarget actual;
+        actual := CJointT();
+        IF Abs(actual.robax.rax_1 - referencia.robax.rax_1) > 0.1 THEN
+            RETURN FALSE;
+        ENDIF
+        IF Abs(actual.robax.rax_2 - referencia.robax.rax_2) > 0.1 THEN
+            RETURN FALSE;
+        ENDIF
+        IF Abs(actual.robax.rax_3 - referencia.robax.rax_3) > 0.1 THEN
+            RETURN FALSE;
+        ENDIF
+        IF Abs(actual.robax.rax_4 - referencia.robax.rax_4) > 0.1 THEN
+            RETURN FALSE;
+        ENDIF
+        IF Abs(actual.robax.rax_5 - referencia.robax.rax_5) > 0.1 THEN
+            RETURN FALSE;
+        ENDIF
+        IF Abs(actual.robax.rax_6 - referencia.robax.rax_6) > 0.1 THEN
+            RETURN FALSE;
+        ENDIF
+        RETURN TRUE;
+    ENDFUNC
+
+    FUNC bool EnPunto(robtarget punto)
+        VAR jointtarget refEjes;
+        refEjes := CalcJointT(punto,Gripper_Cain_1\WObj:=wobj0);
+        RETURN CoincidePostura(refEjes);
+    ERROR
+        TPWrite "EnPunto: error RAPID "\Num:=ERRNO;
+        RETURN FALSE;
+    ENDFUNC
+
+    FUNC bool OrigenConocido()
+        IF DOutput(BWD_Conveyor) = 1 OR DOutput(DO_01) = 1 THEN
+            RETURN FALSE;
+        ENDIF
+        RETURN EnPunto(Target_int) OR EnPunto(Target_int_b) OR EnPunto(Target_Home);
+    ENDFUNC
+
+    FUNC bool PuedeVolverHome()
+        IF NOT HMI_HomeOK THEN
+            RETURN FALSE;
+        ENDIF
+        IF DOutput(DO_01) = 1 THEN
+            RETURN FALSE;
+        ENDIF
+        RETURN CoincidePostura(FinRecogida);
+    ENDFUNC
+
+    FUNC bool HayAlcance(num altura)
+        VAR jointtarget ejes;
+        ejes := CalcJointT(Offs(HMI_Target,0,0,-altura-Altura_Aprox),Gripper_Cain_1\WObj:=Workobject_5);
+        ejes := CalcJointT(Offs(HMI_Target,0,0,-altura),Gripper_Cain_1\WObj:=Workobject_5);
+        RETURN TRUE;
+    ERROR
+        TPWrite "HayAlcance: error RAPID "\Num:=ERRNO;
+        RETURN FALSE;
+    ENDFUNC
+
     PROC main()
+        HMI_HomeOK := FALSE;
         HMI_Listo := FALSE;
+        HMI_Recuperable := FALSE;
+        HMI_Rearmar := FALSE;
         IF Ocupado OR HMI_Id <> HMI_Fin THEN
-            TPWrite "Revisar orden anterior antes de reiniciar";
-            RETURN;
+            ! Solo desde main reiniciado, nunca mientras se ejecuta una ruta.
+            WaitRob \InPos;
+            IF NOT OrigenConocido() THEN
+                TPWrite "Revisar postura y salidas localmente";
+                RETURN;
+            ENDIF
+            HMI_Actual := HMI_Id;
+            HMI_Recuperable := TRUE;
+            TPWrite "Orden interrumpida. Restablecer en HMI";
+            WaitUntil HMI_Rearmar;
+            HMI_Recuperable := FALSE;
+            HMI_Rearmar := FALSE;
+            IF (HMI_Id <> HMI_Actual) OR (OrigenConocido() = FALSE) THEN
+                TPWrite "Cambio de postura u orden. Revisar";
+                RETURN;
+            ENDIF
+            HMI_Rechazo := TRUE;
+            HMI_Fin := HMI_Actual;
+            Ocupado := FALSE;
+        ENDIF
+        IF OrigenConocido() THEN
+            FinRecogida := CJointT();
+            HMI_HomeOK := TRUE;
         ENDIF
         WHILE TRUE DO
-            ! Un nivel alto mantenido nunca inicia otra secuencia.
-            WaitDI DI_01,0;
-            WaitDI DI_01,1;
+            ! Una nueva orden HMI inicia exactamente una recogida.
             IF HMI_Id <> HMI_Fin THEN
                 TPWrite "Orden fuera de ventana. Revisar HMI";
                 RETURN;
             ENDIF
             HMI_Listo := TRUE;
-            WaitUntil HMI_Id <> HMI_Fin OR DI_01 = 0;
+            WaitUntil HMI_Id <> HMI_Fin;
             HMI_Listo := FALSE;
-            IF HMI_Id <> HMI_Fin THEN
-                IF DI_01 = 0 THEN
-                    TPWrite "Entrada perdida. Revisar orden";
+            IF (DOutput(BWD_Conveyor) = 1) OR Ocupado THEN
+                TPWrite "Banda habilitada o robot ocupado. Revisar orden";
+                RETURN;
+            ENDIF
+            Ocupado := TRUE;
+            HMI_Actual := HMI_Id;
+            HMI_Rechazo := FALSE;
+            TPWrite "Orden aceptada por RAPID";
+            IF Tipo_Pieza = 3 THEN
+                IF NOT PuedeVolverHome() THEN
+                    HMI_HomeOK := FALSE;
+                    TPWrite "Home rechazado. Revisar postura y orden";
                     RETURN;
                 ENDIF
-                Ocupado := TRUE;
-                HMI_Actual := HMI_Id;
-                TPWrite "Orden aceptada por RAPID";
+                HMI_HomeOK := FALSE;
+                MoveJ Target_Home,v50,fine,Gripper_Cain_1\WObj:=wobj0;
+            ELSE
                 HMI_Ciclo;
-                HMI_Fin := HMI_Actual;
-                Ocupado := FALSE;
+                IF NOT HMI_Rechazo THEN
+                    WaitRob \InPos;
+                    FinRecogida := CJointT();
+                    HMI_HomeOK := TRUE;
+                ENDIF
             ENDIF
+            HMI_Fin := HMI_Actual;
+            Ocupado := FALSE;
         ENDWHILE
     ENDPROC
 
     PROC HMI_Ciclo()
         VAR num clase;
+        VAR num altura;
         clase := Tipo_Pieza;
         TEST clase
         CASE 0:
             HMI_Target := Target_T;
+            altura := Altura_T;
         CASE 1:
             HMI_Target := Target_Acople;
+            altura := Altura_Acople;
         CASE 2:
             HMI_Target := Target_Codo;
+            altura := Altura_Codo;
         DEFAULT:
             TPWrite "Tipo de pieza invalido";
             Stop;
             EXIT;
         ENDTEST
+        ! Python ya entrega coordenadas locales de Workobject_5 en mm.
         HMI_Target.trans.x := Pos_X;
         HMI_Target.trans.y := Pos_Y;
+        IF NOT HayAlcance(altura) THEN
+            HMI_Rechazo := TRUE;
+            TPWrite "No se pudo validar alcance. Sin movimiento";
+            RETURN;
+        ENDIF
+        HMI_HomeOK := FALSE;
         RESET DO_01;
         WaitTime 1;
         Path_Home;
@@ -129,7 +241,7 @@ MODULE Module1
         RESET DO_01;
         WaitTime 3;
         
-        Path_Int_b;
+        Path_Fin_Descarga;
     ENDPROC   
 
     PROC Path_Move_Codo()
@@ -150,7 +262,7 @@ MODULE Module1
         RESET DO_01;
         WaitTime 3;
         
-        Path_Int_b;
+        Path_Fin_Descarga;
     ENDPROC  
     
     PROC Path_Move_Acople()
@@ -171,10 +283,14 @@ MODULE Module1
         RESET DO_01;
         WaitTime 3;
         
-        Path_Int_b;
+        Path_Fin_Descarga;
     ENDPROC 
     
     !! Movimientos a aprtir de la base_______________________________________________________________________________-
+    PROC Path_Fin_Descarga()
+        MoveJ Target_int_b,v100,fine,Gripper_Cain_1\WObj:=wobj0;
+    ENDPROC
+
     PROC Path_Home()
         MoveJ Target_Home,v100,z1,Gripper_Cain_1\WObj:=wobj0;
     ENDPROC

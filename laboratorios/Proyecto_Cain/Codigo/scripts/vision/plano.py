@@ -7,9 +7,11 @@ from scripts.lib.transformaciones import proyectar
 
 
 class Plano:
-    def __init__(self, tam, pixeles, mm, zona=None):
+    def __init__(self, tam, pixeles, mm, zona=None, marco="Workobject_5"):
         self.tam = tuple(tam)
-        self.px, self.mm = np.float32(pixeles), np.float32(mm)
+        self.marco=marco
+        self.px, self.medidas = np.float32(pixeles), np.float32(mm)
+        self.mm=self.medidas.copy()
         if len(tam)!=2 or min(tam)<2 or max(tam)>32000:
             raise ValueError("Resolución no válida")
         for p in (self.px,self.mm):
@@ -17,6 +19,12 @@ class Plano:
                 raise ValueError("Selecciona cuatro esquinas distintas en orden perimetral")
         if (self.px<0).any() or (self.px>=tam).any() or cv2.contourArea(self.px)<100:
             raise ValueError("Cuadrilátero fuera de imagen o demasiado pequeño")
+        if marco=="Base":
+            # CAIN con Base = Mundo y uframe identidad. El cuaternión del
+            # oframe intercambia X e Y e invierte Z. RAPID se ocupa de Z.
+            self.mm=(self.medidas-np.array([-106.74,-622.16]))[:,::-1].astype(np.float32)
+        elif marco!="Workobject_5":
+            raise ValueError("Marco de medidas desconocido")
         self.H,_,_ = calibrar(dict(enumerate(self.px)),
                               dict(centros_mm=dict(enumerate(self.mm)),error_max_mm=.1))
         self.inversa = np.linalg.inv(self.H)
@@ -41,17 +49,18 @@ class Plano:
         return cv2.warpPerspective(img,self.rect,self.size)
 
     def guardar(self,ruta):
-        d = dict(version=1, marco="Workobject_5", resolucion=self.tam,
-                 pixeles=self.px.tolist(), mm=self.mm.tolist(), zona=self.zona.tolist(),
-                 H=self.H.tolist())
+        d = dict(version=2 if self.marco=="Base" else 1, marco=self.marco, resolucion=self.tam,
+                 pixeles=self.px.tolist(), mm=self.medidas.tolist(), zona=self.zona.tolist(),
+                 marco_H="Workobject_5", H=self.H.tolist())
         ruta.write_text(json.dumps(d,indent=2,allow_nan=False),encoding="utf8")
 
     @classmethod
     def cargar(cls,ruta):
         d=json.loads(ruta.read_text(encoding="utf8"))
-        if not isinstance(d,dict) or d.get("marco")!="Workobject_5" or d.get("version")!=1:
-            raise ValueError("Se esperaba una calibración manual de Workobject_5")
-        return cls(d["resolucion"],d["pixeles"],d["mm"],d["zona"])
+        if not isinstance(d,dict) or (d.get("version"),d.get("marco")) not in (
+                (1,"Workobject_5"),(2,"Base")):
+            raise ValueError("Marco o versión de calibración incompatible")
+        return cls(d["resolucion"],d["pixeles"],d["mm"],d["zona"],d["marco"])
 
 
 def dentro(pol,p):

@@ -20,6 +20,30 @@ PIEZAS=[dict(xy=[90,210],Tipo_Pieza=2,confianza=.89)]
 
 
 class Homografia(unittest.TestCase):
+    def test_base_cain_y_orden_17(self):
+        p=Plano.cargar(ROOT/"config/Plano_Final_1.json")
+        self.assertEqual(p.marco,"Base")
+        for pixel,(x,y) in zip(p.px,p.medidas):
+            np.testing.assert_allclose(p.consultar(pixel),[y+622.16,x+106.74],atol=.001)
+        xy=p.consultar([405,732.1])
+        np.testing.assert_allclose(xy,[-128.848,-45.503],atol=.002)
+        with tempfile.TemporaryDirectory() as d:
+            f=Path(d)/"base.json"
+            p.guardar(f)
+            q=Plano.cargar(f)
+            np.testing.assert_allclose(q.consultar([405,732.1]),xy,atol=.001)
+        for variante in ("virtual","fisico"):
+            modulo=(ROOT.parent/"RobotStudio/RAPID"/variante/"Module1.mod").read_bytes()
+            z=-117 if variante=="fisico" else -50
+            self.assertIn(f"[[-106.74,-622.16,{z}],[0,0.707106781,0.707106781,0]]".encode(),modulo)
+            if variante=="fisico":
+                self.assertIn(b"CONST speeddata Vel_Cain := [70,350,3500,700];",modulo)
+                self.assertEqual(modulo.count(b"Vel_Cain,"),13)
+                self.assertNotIn(b"v100,",modulo)
+            self.assertIn(b"HMI_Target.trans.x := Pos_X;",modulo)
+            self.assertIn(b"HMI_Target.trans.y := Pos_Y;",modulo)
+            self.assertIn(b"SET DO_05;" if variante=="fisico" else b"SET DO_01;",modulo)
+
     def test_correspondencias_y_json(self):
         p=Plano((500,400),PX,MM)
         with tempfile.TemporaryDirectory() as d:
@@ -51,6 +75,27 @@ class Secuencia(unittest.TestCase):
         self.c.confirmar_banda(2)
         self.c.actualizar(LIBRE,3)
 
+    def test_orden_sin_sensor(self):
+        estado=LIBRE.copy()
+        estado.pop("DI_01")
+        orden=self.c.observar(PIEZAS,3.2,estado,3.5)
+        self.assertEqual(orden.numero,4)
+
+    def test_modulos_esperan_orden(self):
+        for perfil,ena in (("virtual","BWD_Conveyor"),("fisico","ENA_Conveyor")):
+            modulo=(ROOT.parent/"RobotStudio/RAPID"/perfil/"Module1.mod").read_bytes()
+            self.assertNotIn(b"DI_01",modulo)
+            self.assertIn(b"WaitUntil HMI_Id <> HMI_Fin;",modulo)
+            self.assertIn(b"IF NOT PuedeVolverHome() THEN",modulo)
+            self.assertIn(b"WaitUntil HMI_Rearmar;",modulo)
+            self.assertLess(modulo.index(b"IF NOT HayAlcance(altura)"),modulo.index(b"        Path_Home;"))
+            recuperacion=modulo.split(b"PROC main()",1)[1].split(b"WHILE TRUE",1)[0]
+            self.assertNotIn(b"MoveJ",recuperacion)
+            self.assertIn(b"HMI_Rechazo := TRUE;",recuperacion)
+            self.assertIn(b"MoveJ Target_Home,v50,fine,",modulo)
+            self.assertEqual(modulo.count(b"Path_Fin_Descarga;"),3)
+            self.assertIn(f"IF (DOutput({ena}) = 1) OR Ocupado THEN".encode(),modulo)
+
     def test_sin_duplicados(self):
         self.assertIsNone(self.c.observar(PIEZAS,2.9,LIBRE,3))
         o=self.c.observar(PIEZAS,3.2,LIBRE,3.5)
@@ -64,7 +109,7 @@ class Secuencia(unittest.TestCase):
         self.assertEqual(self.c.estado,"Espera")
 
     def test_interbloqueos(self):
-        for estado in [dict(LIBRE,Ocupado=True),dict(LIBRE,DI_01=0),dict(LIBRE,HMI_Id=4),{}]:
+        for estado in [dict(LIBRE,Ocupado=True),dict(LIBRE,HMI_Listo=False),dict(LIBRE,HMI_Id=4),{}]:
             self.assertIsNone(self.c.observar(PIEZAS,3,estado,3))
         self.c.pausar(3)
         self.assertIsNone(self.c.observar(PIEZAS,4,LIBRE,4))
@@ -110,11 +155,11 @@ class Cliente(unittest.IsolatedAsyncioTestCase):
             if nombre in pendientes:
                 n.read_data_type_as_variant_type.side_effect=ua.UaStatusCodeError(ua.StatusCodes.BadNodeIdUnknown)
             elif nombre=="IO_Signals":
-                n.get_children.return_value=[nodo("DI_01"),nodo("DO_01")]
+                n.get_children.return_value=[nodo("DO_01")]
             else:
                 n.read_data_type_as_variant_type.return_value=ua.VariantType.Float if nombre in NUM else ua.VariantType.Boolean
             return n
-        cliente=Mock(get_node=nodo,connect=AsyncMock(),read_values=AsyncMock(return_value=[]))
+        cliente=Mock(get_node=nodo,connect=AsyncMock(),read_values=AsyncMock(side_effect=lambda ns:[False]*len(ns)))
         with patch("scripts.communication.abb.cliente_seguro",new=AsyncMock(return_value=cliente)):
             await abb.abrir("","")
             for _ in range(2):
@@ -135,6 +180,12 @@ class Cliente(unittest.IsolatedAsyncioTestCase):
             abb.leer=AsyncMock(return_value=dict(LIBRE,Pos_X=90,Pos_Y=210,Tipo_Pieza=2,
                                                 banda_auto=virtual,ENA_Conveyor=False))
             escritos=[]
+            abb.client=AsyncMock()
+            async def lote(nodes,values,raise_on_partial_error):
+                for nodo,valor in zip(nodes,values):
+                    await nodo.write_value(valor)
+                return [ua.StatusCode() for _ in nodes]
+            abb.client.write_values.side_effect=lote
             for k in ["Pos_X","Pos_Y","Tipo_Pieza","HMI_Id"]:
                 abb.nodos[k]=AsyncMock()
                 abb.tipos[k]=ua.VariantType.Float
@@ -153,11 +204,64 @@ class Cliente(unittest.IsolatedAsyncioTestCase):
 
 
 class Interfaz(unittest.TestCase):
+    def test_banda_sin_dialogo(self):
+        from unittest.mock import Mock
+        from scripts.hmi.ventana import Ventana
+        w=Mock()
+        w.op.perfil.currentIndex.return_value=2
+        w.op.duracion.value.return_value=2.0
+        w.op.sentido.currentData.return_value="avance"
+        with patch("scripts.hmi.ventana.QMessageBox.question") as dialogo:
+            Ventana.pulsar_banda(w)
+            Ventana.mover_banda(w)
+            w.opc.entrada.append.assert_not_called()
+            w.pulsacion_banda=monotonic()-1.2
+            Ventana.mover_banda(w)
+            Ventana.mover_banda(w)
+            w.opc.entrada.append.assert_called_once()
+            w.op.perfil.currentIndex.return_value=0
+            Ventana.pulsar_banda(w)
+            Ventana.mover_banda(w)
+            self.assertEqual(w.opc.entrada.append.call_count,2)
+            dialogo.assert_not_called()
+
+    def test_boton_fisico(self):
+        from unittest.mock import Mock
+        from scripts.hmi.ventana import Ventana
+        w=Mock()
+        w.op.perfil.currentIndex.return_value=2
+        w.listo.return_value=True
+        w.pulsacion=monotonic()
+        Ventana.confirmar_recogida(w)
+        w.ciclo.iniciar.assert_not_called()
+        w.pulsacion=monotonic()-1.1
+        w.listo.return_value=False
+        Ventana.confirmar_recogida(w)
+        w.ciclo.iniciar.assert_not_called()
+        w.listo.return_value=True
+        w.pulsacion=monotonic()-1.1
+        Ventana.confirmar_recogida(w)
+        Ventana.confirmar_recogida(w)
+        w.ciclo.iniciar.assert_called_once()
+        self.assertIsNotNone(w.ciclo.iniciar.call_args.kwargs["pulsado_desde"])
+
+    def test_primer_cuadro_tras_soltar(self):
+        c=Ciclo()
+        c.iniciar(11.1,individual=True,pulsado_desde=10)
+        s=dict(LIBRE,ENA_Conveyor=False,banda_auto=True)
+        piezas=[dict(Tipo_Pieza=1,confianza=.9,xy=(20,30))]
+        self.assertIsNone(c.observar(piezas,11.0,s,11.2))
+        self.assertIsNotNone(c.observar(piezas,11.12,s,11.25))
+        lento=Ciclo(2)
+        lento.iniciar(11.1,individual=True,pulsado_desde=10)
+        self.assertEqual(lento.desde,12)
+
     def test_demora_opc_en_reposo_y_en_movimiento(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
         from scripts.hmi.ventana import Ventana
         opc=Mock()
+        opc.banda_manual=Event()
         opc.fin.is_set.return_value=False
         opc.ocupado.return_value=False
         w=SimpleNamespace(opc=opc,estado=dict(LIBRE,ENA_Conveyor=False),t_opc=10,
@@ -172,8 +276,99 @@ class Interfaz(unittest.TestCase):
         self.assertFalse(w.opc_demora)
         opc.cerrar.assert_not_called()
         w.estado["ENA_Conveyor"]=True
+        opc.banda_manual.set()
         Ventana.revisar_telemetria(w,13.6)
+        opc.solicitar_paro.assert_called_once()
+        opc.cerrar.assert_not_called()
+        self.assertFalse(w.estado)
+        opc.banda_manual.clear()
+        w.estado=dict(LIBRE,ENA_Conveyor=True)
+        Ventana.revisar_telemetria(w,13.7)
         opc.cerrar.assert_called_once()
+
+    def test_demora_recogida_concilia_sin_reanudar(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from scripts.hmi.ventana import Ventana
+        opc=Mock()
+        opc.banda_manual=Event()
+        opc.fin.is_set.return_value=False
+        c=Ciclo()
+        c.activo=c.individual=True
+        orden=c.pendiente=Orden(4,2,(1,2),12,Event())
+        w=SimpleNamespace(opc=opc,estado=dict(LIBRE,ENA_Conveyor=False),t_opc=10,
+                          ciclo=c,opc_demora=False,log=Mock(),error_opc=Mock())
+        Ventana.revisar_telemetria(w,11.54)
+        self.assertTrue(orden.cancelada.is_set())
+        self.assertFalse(c.activo)
+        self.assertIs(c.pendiente,orden)
+        self.assertFalse(w.estado)
+        w.t_opc=11.91
+        w.estado=dict(LIBRE,ENA_Conveyor=False,banda_auto=True,HMI_Id=4,HMI_Fin=4)
+        Ventana.revisar_telemetria(w,11.92)
+        c.actualizar(w.estado,11.92)
+        self.assertIsNone(c.pendiente)
+        self.assertFalse(c.activo)
+        self.assertEqual(c.contadores[2],1)
+        opc.cerrar.assert_not_called()
+        Ventana.revisar_telemetria(w,17)
+        opc.cerrar.assert_called_once()
+
+    def test_demora_durante_preparacion_sin_activar(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from scripts.hmi.ventana import Ventana
+        opc=Mock()
+        opc.banda_manual=Event()
+        opc.fin.is_set.return_value=False
+        c=Ciclo()
+        c.activo=c.individual=True
+        orden=c.pendiente=Orden(4,2,(1,2),12,Event(),revisar_vision=True)
+        w=SimpleNamespace(opc=opc,estado=dict(LIBRE,ENA_Conveyor=False),t_opc=10,
+                          ciclo=c,opc_demora=False,log=Mock(),error_opc=Mock())
+        Ventana.revisar_telemetria(w,11.55)
+        self.assertTrue(w.opc_demora)
+        self.assertFalse(w.estado)
+        self.assertFalse(orden.cancelada.is_set())
+        opc.cerrar.assert_not_called()
+        w.t_opc=12.582
+        w.estado=dict(LIBRE,ENA_Conveyor=False)
+        Ventana.revisar_telemetria(w,12.6)
+        self.assertFalse(w.opc_demora)
+        self.assertIs(c.pendiente,orden)
+
+    def test_rearme_espera_lectura_y_respeta_ocupado(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from scripts.hmi.ventana import Ventana
+        opc=Mock()
+        opc.fin=Event()
+        opc.ocupado.return_value=False
+        c=Ciclo()
+        c.fallo()
+        c.contadores[1]=2
+        w=SimpleNamespace(opc=opc,ciclo=c,estado=dict(LIBRE,ENA_Conveyor=False),
+                          log=Mock(),refrescar=Mock(),rearme=None)
+        Ventana.restablecer_ciclo(w)
+        Ventana.comprobar_rearme(w)
+        self.assertTrue(w.rearme)
+        w.estado.update(_inicio_consulta=monotonic(),Ocupado=True,HMI_Id=4)
+        Ventana.comprobar_rearme(w)
+        self.assertIs(w.ciclo,c)
+        Ventana.restablecer_ciclo(w)
+        w.estado.update(_inicio_consulta=monotonic(),Ocupado=False,HMI_Fin=4)
+        Ventana.comprobar_rearme(w)
+        self.assertEqual(w.ciclo.estado,"Espera")
+        self.assertEqual(w.ciclo.contadores,[0,2,0])
+        opc.entrada.append.assert_not_called()
+
+    def test_registro_privado(self):
+        import logging
+        from scripts.lib.registro import FormatoSeguro
+        registro=logging.makeLogRecord(dict(msg="Error https://user:secreto@localhost/video token=secreto"))
+        texto=FormatoSeguro().format(registro)
+        self.assertNotIn("secreto",texto)
+        self.assertIn("Error",texto)
 
     def test_camara_y_escala(self):
         from PySide6.QtWidgets import QApplication

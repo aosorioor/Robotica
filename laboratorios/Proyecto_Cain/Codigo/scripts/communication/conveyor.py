@@ -2,6 +2,7 @@
 import asyncio
 from asyncua import ua
 from scripts.control.ciclo import libre
+from scripts.lib.registro import log
 
 DIR = "DIR_Conveyor"
 ENA = "ENA_Conveyor"
@@ -14,6 +15,7 @@ class Conveyor:
     def __init__(self):
         self._io_lock = asyncio.Lock()
         self._inhibir = lambda: False
+        self.publicar_banda = lambda estado: None
         self.banda_ids = {}
         self.banda_escritura = False
         self.banda_propia = False
@@ -63,6 +65,7 @@ class Conveyor:
             raise PermissionError("Banda de solo lectura")
         nodo = self.nodos[nombre]
         operacion="escribir"
+        log.info("Banda · escribiendo %s=%d",self.senales[nombre],valor)
         try:
             await nodo.write_value(ua.Variant(valor, ua.VariantType.Boolean))
             operacion="leer retorno de"
@@ -72,6 +75,7 @@ class Conveyor:
                 f"BadUserAccessDenied al {operacion} {self.senales[nombre]} = {int(valor)}") from exc
         if retorno is not valor:
             raise RuntimeError(f"{self.senales[nombre]} no confirmó el valor solicitado")
+        log.info("Banda · retorno confirmado %s=%d",self.senales[nombre],valor)
 
     async def conveyor_stop(self):
         async with self._io_lock:
@@ -80,16 +84,23 @@ class Conveyor:
 
     async def _marcha(self, avance):
         async with self._io_lock:
-            if not self.banda_escritura:
+            if not self.banda_escritura or not (self.virtual or self.operar_fisico):
                 raise PermissionError("Banda de solo lectura")
-            if self._inhibir() or not libre(await self.leer()):
-                raise RuntimeError("Marcha bloqueada por parada u orden pendiente")
-            await self._salida(ENA, False)
-            await self._salida(DIR, avance)
-            s = await self.leer()
+            inicial=await self.leer()
+            self.publicar_banda(inicial)
             if self._inhibir():
                 return
-            if not libre(s) or s[ENA] is not False or s[DIR] is not avance:
+            if inicial.get("bloqueo_irc5") or not libre(inicial):
+                raise RuntimeError("Marcha bloqueada por parada u orden pendiente")
+            await self._salida(ENA, False)
+            if self._inhibir():
+                return
+            await self._salida(DIR, avance)
+            s = await self.leer()
+            self.publicar_banda(s)
+            if self._inhibir():
+                return
+            if s.get("bloqueo_irc5") or not libre(s) or s[ENA] is not False or s[DIR] is not avance:
                 raise RuntimeError("Interbloqueo de banda antes de habilitar")
             self.banda_propia = True
             try:

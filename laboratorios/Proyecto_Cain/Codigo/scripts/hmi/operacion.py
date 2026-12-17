@@ -47,7 +47,7 @@ class Operacion(QWidget):
         self.enlace=boton("Conectar OPC UA",app.enlace)
         v.addWidget(self.enlace)
         self.estados={}
-        for k in ("OPC UA","Diagnóstico","RAPID","Robot","Cámara","Banda","Gripper","Señales","Ciclo"):
+        for k in ("OPC UA","IRC5","Diagnóstico","RAPID","Robot","Cámara","Banda","Gripper","Señales","Ciclo"):
             l=rotulo("")
             self.estados[k]=l
             v.addWidget(l)
@@ -78,6 +78,7 @@ class Operacion(QWidget):
         fila.addWidget(self.duracion,1)
         controles.addLayout(fila)
         self.deslizar=boton("Deslizar banda",app.mover_banda,True)
+        self.deslizar.pressed.connect(app.pulsar_banda)
         controles.addWidget(self.deslizar)
         v.addWidget(self.manual)
         self.paro_banda=boton("Parar banda",app.parar_banda)
@@ -89,10 +90,9 @@ class Operacion(QWidget):
         self.automatico=QWidget()
         auto=QVBoxLayout(self.automatico)
         auto.setContentsMargins(0,0,0,0)
-        self.preparar=boton("Preparar pieza · DI_01",app.preparar_pieza)
-        auto.addWidget(self.preparar)
         fila=QHBoxLayout()
-        self.inicio=boton("Recoger una pieza",app.iniciar,True)
+        self.inicio=boton("Recoger una pieza",app.confirmar_recogida,True)
+        self.inicio.pressed.connect(app.pulsar_recogida)
         auto.addWidget(self.inicio)
         self.todas=boton("Recoger todas",lambda:app.iniciar(lote=True),True)
         auto.addWidget(self.todas)
@@ -102,6 +102,11 @@ class Operacion(QWidget):
         for b in (self.pausa,self.parada):
             fila.addWidget(b)
         auto.addLayout(fila)
+        self.home=boton("Ir a Home",app.ir_home)
+        auto.addWidget(self.home)
+        self.rearme=boton("Restablecer ciclo",app.restablecer_ciclo)
+        self.rearme.setToolTip("Consulta RAPID y restablece la interfaz sin enviar movimientos.")
+        auto.addWidget(self.rearme)
         v.addWidget(self.automatico)
         self.guia=rotulo("")
         self.guia.setStyleSheet("color:#ffca85")

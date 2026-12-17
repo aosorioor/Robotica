@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from threading import Event
 from math import isfinite, dist
 
+HOME=3
+
 
 @dataclass
 class Orden:
@@ -11,6 +13,15 @@ class Orden:
     xy: tuple
     vence: float
     cancelada: Event
+    revisar_vision: bool=False
+    muestra: tuple|None=None
+    activando: bool=False
+
+    def observar_agarre(self,piezas,t):
+        # Publicar una sola tupla para el hilo OPC. Una detección ambigua invalida el agarre.
+        compatibles=[p for p in piezas if p["Tipo_Pieza"]==self.clase
+                     and p.get("xy") is not None and dist(p["xy"],self.xy)<=2.0]
+        self.muestra=(t,len(compatibles)==1)
 
 
 def libre(s):
@@ -19,7 +30,7 @@ def libre(s):
 
 
 def disponible(s):
-    return (s.get("HMI_Listo") is True and s.get("DI_01")==1
+    return (s.get("HMI_Listo") is True
             and s.get("Ocupado") is False and "HMI_Id" in s
             and s["HMI_Id"]==s.get("HMI_Fin"))
 
@@ -43,7 +54,7 @@ class Ciclo:
             self.paro.set()
             self.paro=None
 
-    def iniciar(self,ahora,individual=False,lote=False):
+    def iniciar(self,ahora,individual=False,lote=False,*,pulsado_desde=None):
         if self.pendiente or self.activo:
             return
         self.activo=True
@@ -56,7 +67,27 @@ class Ciclo:
         self.desde=ahora
         self.estado="Estabilización" if individual else "Detección"
         if individual:
-            self.desde+=self.tiempo
+            # La pulsación solo se conserva mientras la HMI sigue habilitada.
+            # Nunca elegir un fotograma anterior a la liberación del botón.
+            inicio=ahora if pulsado_desde is None else pulsado_desde
+            self.desde=max(ahora,inicio+self.tiempo)
+            if self.desde==ahora:
+                self.estado="Localización"
+
+    def solicitar_home(self,s,ahora):
+        if (self.activo or self.pendiente or not disponible(s) or not libre(s)
+                or s.get("HMI_HomeOK") is not True or s.get("ENA_Conveyor") is not False
+                or not s.get("escritura") or s.get("bloqueo_irc5")):
+            return
+        numero=int(s["HMI_Id"])%999999+1
+        if numero==self.ultimo:
+            return
+        self.ultimo=numero
+        self.individual=True
+        self.lote=self.pausa=False
+        self.estado="Retorno a Home solicitado"
+        self.pendiente=Orden(numero,HOME,(),ahora+2,Event())
+        return self.pendiente
 
     def detener(self,motivo="Espera"):
         self.cancelar_paro()
@@ -96,6 +127,14 @@ class Ciclo:
                 raise RuntimeError("Habilitación de banda durante la recogida")
         if o:
             if s.get("HMI_Fin")==o.numero and libre(s):
+                if s.get("HMI_Rechazo") is True:
+                    self.pendiente=None
+                    self.detener("Orden descartada · revisa alcance y configuración en RAPID")
+                    return
+                if o.clase==HOME:
+                    self.pendiente=None
+                    self.estado="Home confirmado por RAPID"
+                    return
                 self.contadores[o.clase]+=1
                 self.pendiente=None
                 self.estado="Pausa" if self.pausa else "Espera"
@@ -125,7 +164,7 @@ class Ciclo:
                         self.detener("Lote detenido · revisa RAPID")
                     elif self.estado=="Esperando RAPID":
                         if ahora>self.desde:
-                            self.detener("Lote detenido · DI_01 sin confirmar")
+                            self.detener("Lote detenido · RAPID sin confirmar")
                         elif disponible(s):
                             self.estado="Localización"
                             self.desde=ahora
@@ -205,7 +244,7 @@ class Ciclo:
                 if not disponible(s):
                     self.estado="Esperando RAPID"
                     self.desde=ahora+6
-                    return "preparar_di"
+                    return
                 _,indice=min(coincidencias)
                 self.restantes.pop(indice)
                 self.procesados.append(centro)
