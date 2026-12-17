@@ -1,0 +1,12 @@
+{
+  "checkpoint": "../../modelos/best.pt",
+  "selection_metric": "metrics/mAP50(M)",
+  "best_epoch": 7,
+  "validation_mask_map50": 0.9242,
+  "test_mask_map50": 0.9785227398880744,
+  "test_mask_map50_by_class": {
+    "tee": 0.9845130813953489,
+    "coupling": 0.98449487886974,
+    "elbow": 0.9665602593991344
+  }
+}

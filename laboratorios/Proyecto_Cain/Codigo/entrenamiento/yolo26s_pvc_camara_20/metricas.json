@@ -1,0 +1,138 @@
+{
+  "modelo": "../../modelos/best.pt",
+  "conf_visor": 0.25,
+  "iou_min_mascara_visor": 0.5,
+  "conjuntos": {
+    "val": {
+      "fotos": 36,
+      "instancias": 112,
+      "mAP50_mascaras": 0.924548986924254,
+      "mAP50_95_mascaras": 0.8688268664258133,
+      "mAP50_mascaras_por_clase": {
+        "tee": 0.9337191190707269,
+        "coupling": 0.9125384615384615,
+        "elbow": 0.9273893801635738
+      },
+      "visor": {
+        "camara": {
+          "fotos": 9,
+          "etiquetadas": 29,
+          "predichas": 34,
+          "correctas": 29,
+          "omitidas": 0,
+          "falsos_positivos": 5
+        },
+        "historico": {
+          "fotos": 27,
+          "etiquetadas": 83,
+          "predichas": 92,
+          "correctas": 75,
+          "omitidas": 8,
+          "falsos_positivos": 17
+        }
+      }
+    },
+    "test": {
+      "fotos": 25,
+      "instancias": 103,
+      "mAP50_mascaras": 0.9786999270420057,
+      "mAP50_95_mascaras": 0.9564829474529396,
+      "mAP50_mascaras_por_clase": {
+        "tee": 0.9850446428571429,
+        "coupling": 0.98449487886974,
+        "elbow": 0.9665602593991344
+      },
+      "visor": {
+        "camara": {
+          "fotos": 11,
+          "etiquetadas": 61,
+          "predichas": 61,
+          "correctas": 61,
+          "omitidas": 0,
+          "falsos_positivos": 0
+        },
+        "historico": {
+          "fotos": 14,
+          "etiquetadas": 42,
+          "predichas": 50,
+          "correctas": 42,
+          "omitidas": 0,
+          "falsos_positivos": 8
+        }
+      }
+    },
+    "test_camara": {
+      "fotos": 11,
+      "instancias": 61,
+      "mAP50_mascaras": 0.9868169761273209,
+      "mAP50_95_mascaras": 0.9801118479221924,
+      "mAP50_mascaras_por_clase": {
+        "tee": 0.9776923076923075,
+        "coupling": 0.995,
+        "elbow": 0.987758620689655
+      },
+      "visor": {
+        "0.25": {
+          "total": {
+            "fotos": 11,
+            "etiquetadas": 61,
+            "predichas": 61,
+            "correctas": 61,
+            "omitidas": 0,
+            "falsos_positivos": 0
+          },
+          "por_clase": {
+            "tee": {
+              "etiquetadas": 17,
+              "correctas": 17,
+              "omitidas": 0,
+              "falsos_positivos": 0
+            },
+            "coupling": {
+              "etiquetadas": 18,
+              "correctas": 18,
+              "omitidas": 0,
+              "falsos_positivos": 0
+            },
+            "elbow": {
+              "etiquetadas": 26,
+              "correctas": 26,
+              "omitidas": 0,
+              "falsos_positivos": 0
+            }
+          }
+        },
+        "0.1": {
+          "total": {
+            "fotos": 11,
+            "etiquetadas": 61,
+            "predichas": 61,
+            "correctas": 61,
+            "omitidas": 0,
+            "falsos_positivos": 0
+          },
+          "por_clase": {
+            "tee": {
+              "etiquetadas": 17,
+              "correctas": 17,
+              "omitidas": 0,
+              "falsos_positivos": 0
+            },
+            "coupling": {
+              "etiquetadas": 18,
+              "correctas": 18,
+              "omitidas": 0,
+              "falsos_positivos": 0
+            },
+            "elbow": {
+              "etiquetadas": 26,
+              "correctas": 26,
+              "omitidas": 0,
+              "falsos_positivos": 0
+            }
+          }
+        }
+      }
+    }
+  }
+}
